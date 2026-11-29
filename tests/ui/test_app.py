@@ -184,3 +184,34 @@ def test_own_sources_are_recognized():
     bad = ["https://adviserinfo.sec.gov/firm/summary/000000", "https://www.sec.gov/Archives/edgar/data/8850620/1/",
            "https://files.adviserinfo.sec.gov/b?BRCHR_VRSN_ID=12", "https://www.sec.gov/foia-services/x"]
     assert foreign_sources(ok + bad, data) == bad
+
+
+# ---------- 13F 비교표 화면 연결 (B4, 11/29 E2E v0) ----------
+def test_holding_table_from_sample_state():
+    from src.ui.result import holding_table
+    t = holding_table({"data": sample("manager_data")})
+    assert "2026Q2 → 2026Q3" in t["title"] and "13F 보유 전체 기준" in t["title"]
+    assert t["rows"] == [{"종목": "EXAMPLE NEW CO", "구분": "신규 편입", "비중 (직전 → 최신)": "0% → 19.1% (+19.1%p)",
+                          "주식 수": "0주 → 10주", "금액": "$0 → $400"}]
+    assert [e["source"] for e in t["evidence"]] == ["Form 13F 2026Q3", "Form 13F 2026Q2"]
+    assert t["evidence"][0]["as_of"] == "2026-09-30" and t["evidence"][0]["url"].startswith("https://www.sec.gov/")
+
+
+def test_holding_table_absent_without_13f_comparison():
+    from src.ui.result import holding_table
+    data = sample("manager_data")
+    assert holding_table({"data": {**data, "holding_changes": []}}) is None
+    assert holding_table({"data": None}) is None
+
+
+def test_brown_screen_shows_13f_table_sorted_by_weight_change():
+    at = _run(NAMES["demo2"])
+    d = at.session_state["result"]["state"]["data"]
+    assert any("13F 보유 전체 기준" in m.value for m in at.markdown)
+    df = at.dataframe[0].value
+    assert len(df) == len(d["holding_changes"]) and df.iloc[0]["종목"].startswith(d["holding_changes"][0]["issuer"])
+
+
+def test_warburg_screen_has_no_13f_table():
+    at = _run(NAMES["demo3"])
+    assert not any("13F 보유 전체 기준" in m.value for m in at.markdown) and len(at.dataframe) == 0

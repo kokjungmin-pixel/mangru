@@ -1,7 +1,7 @@
 """화면에 그릴 값 만들기 (Frontend · 조재연). 계산은 하지 않고 상태 값을 옮기기만 한다 (B5 "지킬 것").
 Streamlit 없이 테스트할 수 있게 app.py 와 나눴다."""
 from src.graph import stream_run
-from src.report.format import fmt_count, fmt_usd
+from src.report.format import fmt_change_pp, fmt_count, fmt_usd
 from src.report.pdf import render_pdf
 
 
@@ -106,6 +106,29 @@ def manager_facts(s: dict) -> list[str]:
     return [f"운용자산 {show(p['aum_usd'], fmt_usd)}", f"직원 {show(p['employees'], lambda n: fmt_count(n, '명'))}",
             f"사모펀드 {show(p['private_funds'], lambda n: fmt_count(n, '개'))}",
             f"기준: ADV 제출일 {p['filed_date']} ({p['url']})"]
+
+
+HOLDING_KINDS = {"new": "신규 편입", "exit": "편출", "held": "계속 보유"}   # 직전에 없음 / 최신에 없음 / 둘 다 있음 (사실만)
+
+
+def holding_table(s: dict) -> dict | None:
+    """13F 분기 비교표(B4) → {"title", "rows", "evidence"}. 표가 없으면 None (13F 제외 운용사, 확인 불가).
+    순서는 collect 가 정한 그대로(비중 변화가 큰 순). 비중은 13F 공시 전체(ETF 포함) 기준이라 Data 지표와 다를 수 있어
+    제목에 밝힌다. 값은 상태 그대로이고 표기만 format.py 로 한다."""
+    d = s.get("data") or {}
+    changes = d.get("holding_changes") or []
+    if not changes or len(d.get("quarters") or []) < 2:
+        return None
+    old, new = d["quarters"][-2], d["quarters"][-1]    # compare_holdings 가 비교한 두 분기
+    rows = [{"종목": h["issuer"] + (f" ({h['ticker']})" if h["ticker"] else ""),
+             "구분": HOLDING_KINDS[h["kind"]],
+             "비중 (직전 → 최신)": fmt_change_pp(h["weight_before"], h["weight_after"]),
+             "주식 수": f"{fmt_count(h['shares_before'], '주')} → {fmt_count(h['shares_after'], '주')}",
+             "금액": f"{fmt_usd(h['value_before'])} → {fmt_usd(h['value_after'])}"} for h in changes]
+    evidence = [{"source": f"Form 13F {q['period']}", "url": q["url"], "as_of": q["report_date"],
+                 "page": None, "quote": None} for q in (new, old)]
+    return {"title": f"13F 보유 비교 ({old['period']} → {new['period']}, 13F 보유 전체 기준)",
+            "rows": rows, "evidence": evidence}
 
 
 def run_check(manager_name: str, demo_mode: bool = True) -> dict:

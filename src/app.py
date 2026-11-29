@@ -12,7 +12,7 @@ import streamlit as st
 
 from src.config import DEMO_MANAGERS
 from src.report.draft import OPTION_LABELS
-from src.ui.result import manager_facts, run_check, verdict
+from src.ui.result import holding_table, manager_facts, run_check, verdict
 
 SECTION_TITLES = {"recommendation": "권고", "changes": "감지된 변화", "debate": "토론 요약",
                   "options": "선택지별 근거", "questions": "미팅 질문"}
@@ -47,6 +47,12 @@ if res:
             st.markdown(f"#### {title}")
             for x in rows:
                 st.write(f"- {x['text']}" + (" (의견)" if x["kind"] == "opinion" else ""))
+    table = holding_table(s)
+    if table:   # 수집한 사실 그대로 (해석·신호 판정은 위 '감지된 변화')
+        st.markdown(f"#### {table['title']}")
+        st.dataframe(table["rows"], hide_index=True)
+        st.caption("비중 변화가 큰 순 · 출처: " + " / ".join(
+            f"{e['source']} (기준일 {e['as_of']}) {e['url']}" for e in table["evidence"]))
     if (s.get("draft") or {}).get("sources"):
         with st.expander("출처"):
             for e in s["draft"]["sources"]:
