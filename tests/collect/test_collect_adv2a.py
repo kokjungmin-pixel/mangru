@@ -29,7 +29,8 @@ def _fake(monkeypatch, zips, web=None):
         asked.append(url)
         return zipfile.ZipFile(io.BytesIO(zips[url])) if url in zips else None
     monkeypatch.setattr(form_adv, "sec_zip", sec_zip)
-    monkeypatch.setattr(form_adv, "sec_get", lambda url, kind="json", refresh=False: (web or {}).get(url))
+    monkeypatch.setattr(form_adv, "sec_get", lambda url, kind="json": (web or {}).get(url))
+    monkeypatch.setattr(form_adv, "sec_get_list", lambda url, check: ((lambda v: (v, True) if v is not None and check(v) else (None, False))((web or {}).get(url))))
     monkeypatch.setattr(form_adv, "_pdf_pages", lambda pdf: PAGES)
     return asked
 
@@ -161,3 +162,13 @@ def test_uppercase_pdf_extension_is_found(monkeypatch):
     _fake(monkeypatch, {Z.format(y=2026, m="June"): _zip(f"{CRD}_77_1_20260605.PDF", f"{CRD}_77_x_20260606.pdf")})
     got, _, unavailable = form_adv.brochure_before(CRD, "2026-06-30")
     assert got["filed_date"] == "2026-06-05" and unavailable == []        # 버전이 숫자가 아닌 이름은 건너뜀
+
+
+
+def test_stale_iapd_brochure_list_is_unavailable(monkeypatch):
+    new_url = form_adv.BROCHURE_URL.format(vid=5)
+    web = {IAPD: _iapd({"brochureVersionID": 5, "brochureName": "B", "dateSubmitted": "3/31/2026"}), new_url: b"%PDF"}
+    _fake(monkeypatch, {}, web)
+    monkeypatch.setattr(form_adv, "sec_get_list", lambda url, check: (web.get(url), False))
+    new, old, _, unavailable = form_adv.collect_adv2a(CRD, "2026-06-30")
+    assert new is not None and any(form_adv.IAPD_STALE in u and "ADV 2A 최신본" in u for u in unavailable)

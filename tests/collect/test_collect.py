@@ -33,7 +33,7 @@ def fake(monkeypatch):
 
     def c13f(cik):
         calls["13f"].append(cik)
-        return [_quarter(state["13f"])], ["13F 기록"], []
+        return [_quarter(state["13f"])], ["13F 기록"], [], {"2026Q2": state["13f"]}
 
     def c1(crd, last):
         calls["adv1"].append((crd, last))
@@ -144,6 +144,64 @@ def test_holdings_table_unavailable_only_for_13f_managers(fake, monkeypatch):
     state.update(adv1=("2026-03-31", "2026-03-31"), adv2a=("2026-03-31", "2026-03-31"))
     warburg = C.collect_live("demo3")                                    # 13F 를 안 쓰는 운용사: 기록 없음
     assert warburg["holding_changes"] == [] and not any("13F 비교표" in u for u in warburg["unavailable"])
-    monkeypatch.setattr("src.collect.form13f.collect_13f", lambda cik: ([], [], ["13F 공시 목록: 확인 불가"]))
+    monkeypatch.setattr("src.collect.form13f.collect_13f", lambda cik: ([], [], ["13F 공시 목록: 확인 불가"], {}))
     brown = C.collect_live("demo2")                                      # 주식형인데 13F 를 못 받음: 확인 불가
     assert brown["holding_changes"] == [] and "13F 비교표: 확인 불가 (분기가 2개 미만)" in brown["unavailable"]
+
+
+# ---------- Codex 검수 (2026-11-23): 최신 13F 를 못 받은 경우 ----------
+def test_listed_new_13f_counts_even_if_download_failed(fake, monkeypatch):
+    # 목록에는 직전 점검일 뒤의 13F(2026Q3, 11-13 제출)가 있는데 원문을 못 받음 → 조기 종료하면 안 된다
+    _, state = fake
+    state.update(adv1=("2026-03-31", "2026-03-31"), adv2a=("2026-03-31", "2026-03-31"))
+    q1, q2 = {**_quarter("2026-05-15"), "period": "2026Q1"}, {**_quarter("2026-06-20"), "period": "2026Q2"}
+    monkeypatch.setattr("src.collect.form13f.collect_13f", lambda cik: (
+        [q1, q2], [], ["13F 2026Q3: 확인 불가 (공시를 받지 못함: 원본 a)"],
+        {"2026Q1": "2026-05-15", "2026Q2": "2026-06-20", "2026Q3": "2026-11-13"}))
+    data = C.collect_live("demo2")
+    assert data["has_new_filing"] is True
+    assert data["holding_changes"] == []                               # 2026Q1→Q2 를 최신 비교로 내놓지 않는다
+    assert any("13F 비교표" in u and "2026Q3" in u for u in data["unavailable"])
+
+
+def test_holdings_compared_quarters_are_recorded(fake, monkeypatch):
+    h = {"cusip": "A", "issuer": "A", "title_of_class": "COM", "value_usd": 1.0, "shares": 1.0, "ticker": None,
+         "issuer_cik": None, "sic": None, "shares_outstanding": None, "shares_outstanding_partial": False, "is_etf": False}
+    q2, q3 = ({**_quarter(f), "period": p, "holdings": [h]} for p, f in (("2026Q2", "2026-08-14"), ("2026Q3", "2026-11-13")))
+    monkeypatch.setattr("src.collect.form13f.collect_13f",
+                        lambda cik: ([q2, q3], [], [], {"2026Q2": "2026-08-14", "2026Q3": "2026-11-13"}))
+    data = C.collect_live("demo2")
+    assert len(data["holding_changes"]) == 1 and "13F 비교표: 2026Q2 → 2026Q3 (공시 전체 기준 비중)" in data["notes"]
+
+
+# ---------- Codex 3차 검수 (2026-11-25) ----------
+def test_13f_crash_does_not_skip_adv(fake, monkeypatch):
+    calls, _ = fake
+    def boom(cik):
+        raise KeyError("filings")
+    monkeypatch.setattr("src.collect.form13f.collect_13f", boom)
+    data = C.collect_live("demo2")
+    assert calls["adv1"] and calls["adv2a"] and data["adv1_new"] is not None
+    assert any("13F" in u and "KeyError" in u for u in data["unavailable"]) and data["has_new_filing"] is True
+
+
+def test_stale_13f_list_means_new_filing_unknown(fake, monkeypatch):
+    _, state = fake
+    state.update(adv1=("2026-03-31", "2026-03-31"), adv2a=("2026-03-31", "2026-03-31"))
+    monkeypatch.setattr("src.collect.form13f.collect_13f", lambda cik: (
+        [{**_quarter("2026-05-15"), "period": "2026Q1"}, {**_quarter("2026-06-20"), "period": "2026Q2"}], [],
+        ["13F 공시 목록: 새로 받지 못해 저장본 사용"], None))
+    data = C.collect_live("demo2")
+    assert data["has_new_filing"] is True and data["holding_changes"] == []        # 오래된 목록으로 조기 종료하지 않는다
+    assert any("새 공시 여부" in u and "13F" in u for u in data["unavailable"])
+    assert any("13F 비교표" in u and "최신" in u for u in data["unavailable"])
+
+
+def test_stale_iapd_brochure_list_means_new_filing_unknown(fake, monkeypatch):
+    from src.collect.form_adv import IAPD_STALE
+    _, state = fake
+    state.update(adv1=("2026-03-31", "2026-03-31"), adv2a=("2026-03-31", "2026-03-31"))
+    real = C.collect_adv2a
+    monkeypatch.setattr(C, "collect_adv2a", lambda crd, last: (lambda r: (r[0], r[1], r[2], r[3] + [f"ADV 2A 최신본: 확인 불가 ({IAPD_STALE})"]))(real(crd, last)))
+    data = C.collect_live("demo3")
+    assert data["has_new_filing"] is True and any("새 공시 여부" in u and "ADV 2A" in u for u in data["unavailable"])

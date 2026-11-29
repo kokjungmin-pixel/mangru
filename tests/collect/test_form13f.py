@@ -1,4 +1,6 @@
 """13F 정보표 읽기·정리 테스트 (B7 첫 줄). 가짜 XML: 종목 5개 + 옵션 1줄 + PRN 1줄 + 같은 CUSIP 2줄."""
+import pytest
+
 from src.collect.form13f import clean_rows, parse_infotable
 
 NS = "http://www.sec.gov/edgar/document/thirteenf/informationtable"
@@ -149,3 +151,13 @@ def test_only_new_holdings_without_base_returns_no_base():
     # 원본을 못 받고 종목 추가 정정본만 있으면 그 분기는 일부 종목뿐이라 쓰면 안 된다
     rows, base, notes = apply_amendments([_f("amd1", "2022-05-16", "NEW HOLDINGS", ["B"])])
     assert base is None
+
+
+# ---------- Codex 재검수 (2026-11-23): 숫자가 아닌 금액은 읽는 단계에서 막는다 ----------
+@pytest.mark.parametrize("value,shares", [("NaN", "10"), ("abc", "10"), ("-5", "10"), ("100", "inf"), ("100", "-1"),
+                                          ("", "10"), ("100", "")])
+def test_parse_infotable_rejects_bad_numbers(value, shares):
+    xml = (f'<?xml version="1.0"?><informationTable xmlns="{NS}">' + _row("A", "000000AA1", value, shares)
+           + "</informationTable>").encode()
+    with pytest.raises(ValueError):
+        parse_infotable(xml)

@@ -1,16 +1,29 @@
 """13F 수집 (Frontend · 조재연).
 지금 있는 것: 정보표 XML 읽기(parse_infotable), 정리 규칙(clean_rows), 금액 단위(to_usd), 정정본(amendment_type, apply_amendments), 분기 조립(collect_13f). Frontend 문서 B3.
 """
+import math
 import statistics
 import xml.etree.ElementTree as ET
 
 from src.analysis.securities import enrich_cusips
-from src.collect.sec_client import sec_get
+from src.collect.sec_client import sec_get, sec_get_list
 from src.config import HISTORY_QUARTERS
 
 
+def _amount(s: str | None, what: str) -> float:
+    """정보표 숫자. 비었거나 숫자가 아니거나 NaN·무한대·음수면 ValueError (그 공시를 쓰지 않게).
+    빈 금액을 0으로 읽으면 '보유 0달러'라는 거짓 값이 비중 계산에 들어간다(Codex 3차 검수)."""
+    if s is None or not s.strip():
+        raise ValueError(f"{what} 값이 비어 있음")
+    v = float(s)
+    if not math.isfinite(v) or v < 0:
+        raise ValueError(f"{what} 값이 올바른 숫자가 아님: {s!r}")
+    return v
+
+
 def parse_infotable(xml_bytes: bytes) -> list[dict]:
-    """13F 정보표 XML → 행 목록. {*} 는 네임스페이스를 무시하라는 뜻(파이썬 3.8+, find/findall 에서 동작)."""
+    """13F 정보표 XML → 행 목록. {*} 는 네임스페이스를 무시하라는 뜻(파이썬 3.8+, find/findall 에서 동작).
+    금액·주식 수가 숫자가 아니면 ValueError — 잘못된 값이 분기 데이터·저장본에 남지 않게 읽는 단계에서 막는다."""
     root = ET.fromstring(xml_bytes)
     rows = []
     for it in root.findall(".//{*}infoTable"):
@@ -21,8 +34,8 @@ def parse_infotable(xml_bytes: bytes) -> list[dict]:
             "issuer": t("{*}nameOfIssuer"),
             "title_of_class": t("{*}titleOfClass"),
             "cusip": (t("{*}cusip") or "").upper(),
-            "value": float(t("{*}value") or 0),
-            "shares": float(t("{*}shrsOrPrnAmt/{*}sshPrnamt") or 0),
+            "value": _amount(t("{*}value"), "value"),
+            "shares": _amount(t("{*}shrsOrPrnAmt/{*}sshPrnamt"), "sshPrnamt"),
             "share_type": t("{*}shrsOrPrnAmt/{*}sshPrnamtType"),
             "put_call": t("{*}putCall"),
         })
@@ -135,10 +148,11 @@ def fetch_filing(cik: str, meta: dict) -> tuple[dict | None, list[str]]:
                 raw += parse_infotable(body)
         kind = amendment_type(cover)
         total = ET.fromstring(cover).find(".//{*}tableEntryTotal")
-    except ET.ParseError as e:
-        return None, [f"13F 공시 XML을 읽지 못함: {acc} ({e})"]
+    except (ET.ParseError, ValueError, KeyError, TypeError) as e:   # 깨진 XML·숫자·목록 → 이 공시만(그 분기는 확인 불가)
+        return None, [f"13F 공시 XML을 읽지 못함: {acc} ({type(e).__name__}: {e})"]
     if total is not None and total.text and total.text.strip().isdigit() and int(total.text) != len(raw):
-        notes.append(f"13F 정보표 행 수가 표지와 다름: {acc}, 표지 {int(total.text)}행 / 읽은 {len(raw)}행")
+        # 일부 종목만 읽은 공시로 분기를 만들면 비교표가 틀린다 → 이 공시를 쓰지 않는다(그 분기는 확인 불가)
+        return None, [f"13F 정보표 행 수가 표지와 다름: {acc}, 표지 {int(total.text)}행 / 읽은 {len(raw)}행 → 이 공시를 쓰지 않음"]
     rows, unit_note = to_usd(clean_rows(raw), meta["filed_date"])
     notes += [unit_note] if unit_note else []
     return {**meta, "url": folder + "/", "amendment_type": kind, "rows": rows}, notes
@@ -152,15 +166,29 @@ def _holding(r: dict, e: dict) -> dict:
             "shares_outstanding_partial": bool(e.get("shares_outstanding_partial")), "is_etf": bool(e.get("is_etf"))}
 
 
-def collect_13f(cik: str, n: int = HISTORY_QUARTERS) -> tuple[list[dict], list[str], list[str]]:
-    """운용사 CIK → (QuarterHoldings 목록 오래된 → 최신, notes, unavailable). 예외 없이 끝까지 간다."""
-    sub = sec_get(SUBMISSIONS_URL.format(cik=cik))
+def _is_submissions(d) -> bool:
+    """submissions 응답 모양: filings.recent 의 네 목록이 있고 길이가 같다 (오류 JSON 은 저장하지 않게)."""
+    recent = ((d or {}).get("filings") or {}).get("recent") if isinstance(d, dict) else None
+    cols = [recent.get(k) for k in ("form", "reportDate", "filingDate", "accessionNumber")] if isinstance(recent, dict) else []
+    return len(cols) == 4 and all(isinstance(c, list) for c in cols) and len({len(c) for c in cols}) == 1
+
+
+def collect_13f(cik: str, n: int = HISTORY_QUARTERS) -> tuple[list[dict], list[str], list[str], dict[str, str] | None]:
+    """운용사 CIK → (QuarterHoldings 목록 오래된 → 최신, notes, unavailable, listed). 예외 없이 끝까지 간다.
+    listed = 공시 목록에 있는 분기 → 그 분기 마지막 제출일(정정본 포함), 오래된 → 최신. 원문을 못 받은 분기도 들어 있어
+    '최신 분기를 받았는가'와 '새 공시가 있는가'를 받은 분기가 아니라 목록으로 판단할 수 있다.
+    목록을 새로 받지 못해 저장본을 썼으면 listed=None (최신 분기·새 공시 여부를 모름)."""
+    sub, fresh = sec_get_list(SUBMISSIONS_URL.format(cik=cik), _is_submissions)   # 공시 목록은 바뀌므로 매번 새로 받는다
     if not sub:
-        return [], [], ["13F 공시 목록: 확인 불가 (SEC submissions 응답 없음)"]
+        return [], [], ["13F 공시 목록: 확인 불가 (SEC submissions 응답 없음 또는 모양이 다름)"], {}
     # shortcut: filings.recent 만 본다(최근 1,000건). 14개 분기가 안 잡히는 대형 제출자면 filings.files 도 읽을 것
     picked = pick_quarters(sub["filings"]["recent"], n)
     notes = [f"13F 분기 {len(picked)}개만 찾음 (목표 {n}개)"] if len(picked) < n else []
+    listed = {_period(d): max(m["filed_date"] for m in metas) for d, metas in picked.items()}
     quarters, unavailable = [], []
+    if not fresh:
+        unavailable.append("13F 공시 목록: 새로 받지 못해 저장본 사용 → 최신 분기·새 공시 여부 확인 불가")
+        listed = None
     for report_date, metas in picked.items():
         filings, failed = [], []
         for m in metas:
@@ -182,4 +210,4 @@ def collect_13f(cik: str, n: int = HISTORY_QUARTERS) -> tuple[list[dict], list[s
         quarters.append({"period": _period(report_date), "report_date": report_date,
                          "filed_date": base["filed_date"], "accession": base["accession"], "url": base["url"],
                          "holdings": [_holding(r, info.get(r["cusip"]) or {}) for r in rows]})
-    return quarters, notes, unavailable
+    return quarters, notes, unavailable, listed

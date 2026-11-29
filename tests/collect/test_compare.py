@@ -133,3 +133,45 @@ def test_duplicate_person_is_left_out_and_recorded():
     rows, unavailable = compare_people(new, old, "2026-06-30")
     assert sorted((r["kind"], r["name"]) for r in rows) == [("added", "E, F"), ("removed", "C, D")]
     assert any("A, B" in u and "여러 번" in u for u in unavailable)
+
+
+# ---------- Codex 검수 (2026-11-23) ----------
+def test_latest_listed_quarter_missing_is_unavailable():
+    qs = [_q("2026Q1", _h("A", 1, 1)), _q("2026Q2", _h("A", 2, 1))]
+    rows, unavailable = compare_holdings(qs, latest_listed="2026Q3")
+    assert rows == [] and any("2026Q3" in u for u in unavailable)
+    rows, unavailable = compare_holdings(qs, latest_listed="2026Q2")
+    assert rows and unavailable == []
+
+
+def test_non_finite_values_are_unavailable():
+    for bad in (float("nan"), float("inf"), -1.0):
+        rows, unavailable = compare_holdings([_q("2026Q1", _h("A", 5, 1), _h("B", bad, 1)), _q("2026Q2", _h("A", 5, 1))])
+        assert rows == [] and any("2026Q1" in u and "숫자" in u for u in unavailable)
+    rows, unavailable = compare_holdings([_q("2026Q1", _h("A", 5, float("nan"))), _q("2026Q2", _h("A", 5, 1))])
+    assert rows == [] and unavailable
+
+
+def test_different_surname_is_a_different_person():
+    assert person_key(_p("LEE, JAMES, PARK")) != person_key(_p("PARK, JAMES, LEE"))
+    assert person_key(_p("SMITH JR, JOHN")) == person_key(_p("John Smith Jr."))
+    old = _adv1("2026-03-31", _p("LEE, JAMES, PARK", title="CIO"))
+    new = _adv1("2026-07-13", _p("PARK, JAMES, LEE", title="CIO"))
+    rows, _ = compare_people(new, old, "2026-06-30")
+    assert sorted(r["kind"] for r in rows) == ["added", "removed"]       # 임원 교체가 0건이 되면 안 된다
+
+
+def test_blank_title_or_ownership_is_unavailable_not_a_change():
+    old = _adv1("2026-03-31", _p("LEE, KEITH", title="CEO", own="NA"))
+    new = _adv1("2026-07-13", _p("LEE, KEITH", title="", own=None))
+    rows, unavailable = compare_people(new, old, "2026-06-30")
+    assert rows == []
+    assert any("직함" in u and "LEE, KEITH" in u for u in unavailable)
+    assert any("지분 코드" in u and "LEE, KEITH" in u for u in unavailable)
+
+
+def test_blank_entity_type_is_unavailable_not_added_and_removed():
+    old = _adv1("2026-03-31", _p("LEE, KEITH", title="CEO"), _p("BROWN, EDDIE"))
+    new = _adv1("2026-07-13", _p("LEE, KEITH", title="CEO", kind=None), _p("BROWN, EDDIE"))
+    rows, unavailable = compare_people(new, old, "2026-06-30")
+    assert rows == [] and any("개인·법인" in u and "LEE, KEITH" in u for u in unavailable)

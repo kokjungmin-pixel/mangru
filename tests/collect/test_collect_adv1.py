@@ -66,15 +66,20 @@ def _fake(monkeypatch, zips, iapd_date=None):
         asked.append(url)
         return zipfile.ZipFile(io.BytesIO(zips[url])) if url in zips else None
 
-    def sec_get(url, kind="json", refresh=False):
-        refreshed.append(refresh)
+    def sec_get(url, kind="json"):
         return web.get(url)
+
+    def sec_get_list(url, check):
+        refreshed.append(url)
+        v = web.get(url)
+        return (v, True) if v is not None and check(v) else (None, False)
     web = {}
     if iapd_date:
         ia = {"basicInformation": {"advFilingDate": iapd_date}, "brochures": {"brochuredetails": []}}
         web[form_adv.IAPD_FIRM_URL.format(crd=CRD)] = {"hits": {"hits": [{"_source": {"iacontent": json.dumps(ia)}}]}}
     monkeypatch.setattr(form_adv, "sec_zip", sec_zip)
     monkeypatch.setattr(form_adv, "sec_get", sec_get)
+    monkeypatch.setattr(form_adv, "sec_get_list", sec_get_list)
     return asked, refreshed
 
 
@@ -259,7 +264,7 @@ def test_collect_adv1_new_from_iapd_date_and_old_before_last_check(monkeypatch):
     assert new["filed_date"] == "2026-07-13" and new["url"] == _url(2026, 7, 31) + "#FilingID=20"   # 실제로 읽은 묶음
     assert (old["filed_date"], old["employees"]) == ("2026-06-10", 40)
     assert old["url"] == _url(2026, 6, 30) + "#FilingID=15" and unavailable == []
-    assert refreshed == [True]                                    # IAPD 제출 목록은 저장본이 있어도 새로 받는다
+    assert refreshed == [form_adv.IAPD_FIRM_URL.format(crd=CRD)]  # IAPD 제출 목록은 저장본이 있어도 새로 받는다
 
 
 def test_collect_adv1_latest_before_last_check_is_its_own_previous(monkeypatch):
@@ -317,3 +322,14 @@ def test_no_iapd_and_no_last_check_is_unavailable(monkeypatch):
     _fake(monkeypatch, {})
     new, old, _, unavailable = form_adv.collect_adv1(CRD, None)
     assert new is None and old is None and len(unavailable) == 2
+
+
+
+def test_stale_iapd_is_recorded(monkeypatch):
+    zips = {_url(2026, 7, 31): _july(),
+            _url(2026, 6, 30): _simple(2026, 6, 30, ("15", "06/10/2026 01:00:00 PM"))}
+    _fake(monkeypatch, zips, iapd_date="07/13/2026")
+    real = form_adv.sec_get_list
+    monkeypatch.setattr(form_adv, "sec_get_list", lambda url, check: (real(url, check)[0], False))   # 저장본으로 대체됨
+    new, old, notes, unavailable = form_adv.collect_adv1(CRD, "2026-06-30")
+    assert new["filed_date"] == "2026-07-13" and any(form_adv.IAPD_STALE in n for n in notes)

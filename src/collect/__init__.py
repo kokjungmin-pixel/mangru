@@ -8,7 +8,7 @@ import json
 from datetime import datetime, timezone
 
 from src.collect.compare import compare_holdings, compare_people
-from src.collect.form_adv import collect_adv1, collect_adv2a, item2_declares_no_change
+from src.collect.form_adv import IAPD_STALE, collect_adv1, collect_adv2a, item2_declares_no_change
 from src.config import DEMO_DIR, DEMO_MANAGERS
 from src.state import ManagerData, Plan
 from src.validate import validate
@@ -37,27 +37,46 @@ def collect_live(manager_id: str) -> ManagerData:
     m = DEMO_MANAGERS[manager_id]
     notes: list[str] = []
     unavailable: list[str] = []
-    quarters = []
+
+    def run(label, call, empty):   # 한 수집기의 예외가 나머지(예: 13F → ADV)를 건너뛰게 하지 않는다
+        try:
+            return call()
+        except Exception as e:  # noqa: BLE001 — 외부 데이터라 예상하지 못한 예외도 '확인 불가'로 남기고 계속
+            unavailable.append(f"{label} 수집: 확인 불가 (오류 {type(e).__name__}: {e})")
+            return empty
+
+    quarters, listed = [], {}
     if m["has_13f"]:
-        quarters, ns, us = collect_13f(m["cik"])
+        quarters, ns, us, listed = run("13F", lambda: collect_13f(m["cik"]), ([], [], [], {}))
         notes += ns
         unavailable += us
     else:
         notes.append("13F: 쓰지 않음 (주식형이 아님, config has_13f=False)")
-    adv1_new, adv1_old, ns, us = collect_adv1(m["crd"], m["last_check_date"])
+    adv1_new, adv1_old, ns, us = run("ADV Part 1", lambda: collect_adv1(m["crd"], m["last_check_date"]), (None, None, [], []))
     notes += ns
     unavailable += us
-    adv2a_new, adv2a_old, ns, us = collect_adv2a(m["crd"], m["last_check_date"])
+    adv2a_new, adv2a_old, ns, us = run("ADV 2A", lambda: collect_adv2a(m["crd"], m["last_check_date"]), (None, None, [], []))
     notes += ns
     unavailable += us
+    adv2a_stale = any(IAPD_STALE in u for u in us)
     item2 = item2_declares_no_change((adv2a_new or {}).get("items", {}).get("2"))
     if adv2a_new and item2 is None:
         unavailable.append("ADV 2A Item 2 '중요 변경 없음' 판정: 확인 불가")
-    latest = {"ADV Part 1": (adv1_new or {}).get("filed_date"), "ADV 2A": (adv2a_new or {}).get("filed_date")}
+    # 오래된 목록(저장본으로 대체)에서 얻은 날짜는 '받지 못함'과 같게 본다 → 새 공시 여부 확인 불가, 조기 종료하지 않음
+    latest = {"ADV Part 1": (adv1_new or {}).get("filed_date"),
+              "ADV 2A": None if adv2a_stale else (adv2a_new or {}).get("filed_date")}
     if m["has_13f"]:
-        latest["13F"] = max((q["filed_date"] for q in quarters), default=None)
+        # 받은 분기가 아니라 공시 목록의 제출일: 최신 13F 원문을 못 받아도 새 공시가 있었다는 사실은 남는다
+        latest["13F"] = max(listed.values(), default=None) if listed is not None else None
     has_new, us = _has_new_filing(m["last_check_date"], latest)
-    holding_changes, u1 = compare_holdings(quarters) if m["has_13f"] else ([], [])
+    if not m["has_13f"]:
+        holding_changes, u1 = [], []
+    elif listed is None:
+        holding_changes, u1 = [], ["13F 비교표: 확인 불가 (공시 목록이 최신인지 확인하지 못해 최신 분기를 모름)"]
+    else:
+        holding_changes, u1 = compare_holdings(quarters, next(reversed(listed), None))
+    if holding_changes:   # HoldingChange 에는 분기 칸이 없어(state.py) 무엇과 무엇을 비교했는지 기록으로 남긴다
+        notes.append(f"13F 비교표: {quarters[-2]['period']} → {quarters[-1]['period']} (공시 전체 기준 비중)")
     person_changes, u2 = compare_people(adv1_new, adv1_old, m["last_check_date"])
     us += u1 + u2
     data: ManagerData = {
