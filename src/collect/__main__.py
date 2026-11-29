@@ -19,7 +19,8 @@ def problems(data: dict, old: dict | None = None) -> list[str]:
         out.append("ADV 2A 최신본 없음")
     if old:
         out += [f"기존 저장본에 없던 확인 불가: {u}" for u in data["unavailable"] if u not in old["unavailable"]]
-        for key, label in (("quarters", "13F 분기"), ("holding_changes", "13F 비교표"), ("person_changes", "임원 변경")):
+        for key, label in (("quarters", "13F 분기"), ("holding_changes", "13F 비교표"), ("person_changes", "임원 변경"),
+                           ("text_changes", "ADV 2A 문구 변경")):
             if len(data.get(key) or []) < len(old.get(key) or []):
                 out.append(f"{label}: 줄어듦 ({len(old[key])} → {len(data.get(key) or [])})")
         # 건수가 같아도 더 오래된 공시로 바뀌었으면(오래된 목록·묶음을 읽음) 저장하지 않는다

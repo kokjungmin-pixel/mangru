@@ -1,11 +1,11 @@
 """신·구본 비교 (Frontend · 조재연). Frontend 문서 B4. 사실을 나란히 놓는 것까지 — 해석·신호 판정은 Data.
-지금 있는 것: 13F 분기 비교표(compare_holdings), ADV Part 1 임원·소유주 비교(compare_people).
-TODO(조재연): ADV 2A 문구 비교(TextChange) — 날짜 조건·Item 2 판정·문단 나누기 PM 결정 뒤 (verified.md 11/21·22).
+13F 분기 비교표(compare_holdings), ADV Part 1 임원·소유주 비교(compare_people), ADV 2A Item 2·8 문구 비교(compare_text).
 """
+import difflib
 import math
 import re
 
-from src.config import NEW_OFFICER_WINDOW_MONTHS
+from src.config import NEW_OFFICER_WINDOW_MONTHS, TEXT_MATERIAL_SIMILARITY
 
 SCHEDULE_A = "Form ADV Part 1A Schedule A"
 _SUFFIXES = {"JR", "SR", "II", "III", "IV"}
@@ -142,3 +142,98 @@ def compare_people(new: dict | None, old: dict | None, last_check: str | None) -
                     unavailable.append(f"임원 {a['name']} {label}: 확인 불가 (한쪽 공시에 비어 있음: 직전 {vb or '빈 값'!r}, 최신 {va or '빈 값'!r})")
     rows += [_change("removed", b, None, both) for k, b in before.items() if k not in after]
     return rows, unavailable
+
+
+# ---------- ADV 2A 문구 비교 → TextChange ----------
+TEXT_NEW_MIN_CHARS = 200   # A8: 이 길이 이상 문단이 생기거나 사라지면 실질 변경
+# shortcut: A8 에 없는 값(PM 확인 전). 단어 절반도 안 겹치면 같은 문단을 고친 것이 아니라 다른 문단으로 본다
+# (무관한 두 문단 0.07, Warburg 2025→2026 고친 문단 짝 0.19~0.84, verified.md 11/25). PM 이 정하면 config 로 옮긴다
+TEXT_SAME_PARA_MIN = 0.5
+_MONTHS = re.compile(r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\b")
+_BULLETS = "•\uf0b7"       # \uf0b7 = Symbol 글꼴의 글머리표 (Akre 2025본, 2026본은 •) — verified.md 11/25
+
+
+def paragraphs(text: str) -> list[str]:
+    """Item 본문 → 문단(원문 그대로). 빈 줄이 있으면 빈 줄로 나눈다(A8).
+    빈 줄이 없으면(pdfplumber 는 빈 줄을 내지 않음, verified.md 11/21) 줄 끝이 '.'·':' 이고
+    다음 줄이 대문자나 글머리표로 시작할 때 나눈다 (PM 11/25 승인). 쪽 번호 줄은 split_items 가 이미 뺐다."""
+    if re.search(r"\n[ \t]*\n", text):
+        parts = re.split(r"\n[ \t]*\n", text)
+    else:
+        parts, cur = [], []
+        for line in text.splitlines():
+            if cur and cur[-1].rstrip().endswith((".", ":")) and re.match(rf"[ \t]*[A-Z{_BULLETS}]", line):
+                parts.append("\n".join(cur))
+                cur = []
+            cur.append(line)
+        parts.append("\n".join(cur))
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _norm(p: str) -> list[str]:
+    """A8 정규화: 소문자, 숫자·날짜(월 이름) 제거, 공백 정리. 글머리표도 뺀다 — Akre 2025→2026 Item 8 차이가
+    글머리표 글자뿐이었다(verified.md 11/21). 단어 목록으로 돌려줘 SequenceMatcher 가 단어 단위로 비교한다."""
+    return _MONTHS.sub(" ", re.sub(rf"\d+|[{_BULLETS}]", " ", p.lower())).split()
+
+
+def _text_ev(part: dict, n: str, quote: str, label: str = "") -> dict:
+    return {"source": f"Form ADV Part 2A Item {n}{label}", "url": part["url"], "as_of": part["filed_date"],
+            "page": part["pages"].get(n), "quote": quote[:200]}
+
+
+def _text_row(n: str, new: dict, old: dict | None, before: str, after: str, material: bool) -> dict:
+    ev = ([_text_ev(new, n, after)] if after else []) + ([_text_ev(old, n, before, " (직전본)")] if before else [])
+    return {"item": n, "before": before, "after": after, "material": material, "evidence": ev}
+
+
+def _diff_item(n: str, new: dict, old: dict) -> list[dict]:
+    """최신본 문단마다 직전본에서 가장 비슷한 문단을 찾는다(정규화 후 같은 문단은 건너뜀).
+    유사도 ≥ 기준(0.85) → 표현 수정(material=False). 기준 미만이면, 서로가 가장 비슷하고 유사도 ≥ TEXT_SAME_PARA_MIN 일 때만
+    '고친 문단'(material=True), 아니면 '새 문단'(200자 이상만 material). 짝이 없는 직전본 문단은 '사라진 문단'."""
+    a, b = paragraphs(new["items"][n]), paragraphs(old["items"][n])
+    na, nb = [_norm(p) for p in a], [_norm(p) for p in b]
+    same = {tuple(x) for x in na} & {tuple(y) for y in nb}
+    ia = [i for i, x in enumerate(na) if tuple(x) not in same]
+    ib = [j for j, y in enumerate(nb) if tuple(y) not in same]
+    ratio = {(i, j): difflib.SequenceMatcher(None, na[i], nb[j], autojunk=False).ratio() for i in ia for j in ib}
+    best_old = {i: max(ib, key=lambda j: (ratio[i, j], -j)) for i in ia} if ib else {}
+    best_new = {j: max(ia, key=lambda i: (ratio[i, j], -i)) for j in ib} if ia else {}
+    # 줄바꿈만 다시 짜여 문단 경계가 달라진 것(글은 상대편 Item 에 그대로 있음)은 실질 변경이 아니다 (리뷰 11/25)
+    full_a, full_b = (f" {' '.join(w for p in ps for w in p)} " for ps in (na, nb))
+    moved = lambda i, j: (i is None or f" {' '.join(na[i])} " in full_b) and (j is None or f" {' '.join(nb[j])} " in full_a)
+    rows, used = [], set()
+    for i in ia:
+        j = best_old.get(i)
+        if j is not None and (ratio[i, j] >= TEXT_MATERIAL_SIMILARITY
+                              or (best_new[j] == i and ratio[i, j] >= TEXT_SAME_PARA_MIN)):
+            used.add(j)
+            rows.append(_text_row(n, new, old, b[j], a[i], ratio[i, j] < TEXT_MATERIAL_SIMILARITY and not moved(i, j)))
+        else:
+            rows.append(_text_row(n, new, old, "", a[i], len(a[i]) >= TEXT_NEW_MIN_CHARS and not moved(i, None)))
+    rows += [_text_row(n, new, old, b[j], "", len(b[j]) >= TEXT_NEW_MIN_CHARS and not moved(None, j))
+             for j in ib if j not in used]
+    return rows
+
+
+def compare_text(new: dict | None, old: dict | None, last_check: str | None,
+                 item2: bool | None) -> tuple[list[dict], list[str], list[str]]:
+    """최신본 vs 직전본 AdvPart2A → (TextChange 목록, notes, unavailable). 범위는 Item 2·8 (B4).
+    PM 11/25: 직전 점검일 뒤에 낸 브로셔만 이번 점검 대상 → 아니면 Item 2 도 Item 8 비교도 하지 않고 notes 에 남긴다.
+    Item 2 는 운용사가 밝힌 변경(item2=False)일 때만 before="" 로 넣는다. item2 는 item2_declares_no_change 결과."""
+    if not new:
+        return [], [], ["ADV 2A 문구 비교: 확인 불가 (최신본 없음)"]
+    if last_check and new["filed_date"] <= last_check:
+        # '새 브로셔 없음'이라고 쓰지 않는다: IAPD 목록이 저장본이면 더 늦은 브로셔가 있을 수 있다 (unavailable 에 따로 적힘)
+        return [], [f"ADV 2A 문구 비교: 생략 (받은 최신 브로셔 {new['filed_date']} 가 직전 점검일 {last_check} 전에 "
+                    f"제출됨 → Item 2 는 이번 점검 대상 아님)"], []
+    rows, unavailable = [], []
+    if item2 is False:
+        rows.append(_text_row("2", new, None, "", new["items"]["2"], True))
+    elif item2 is None:
+        unavailable.append("ADV 2A Item 2 '중요 변경 없음' 판정: 확인 불가")
+    if not old:
+        return rows, [], unavailable + ["ADV 2A 문구 비교: 이전본 없음 → Item 2 만 처리"]
+    missing = [label for label, part in (("최신본", new), ("직전본", old)) if "8" not in part["items"]]
+    if missing:
+        return rows, [], unavailable + [f"ADV 2A Item 8 문구 비교: 확인 불가 ({'·'.join(missing)}에 Item 8 없음)"]
+    return rows + _diff_item("8", new, old), [], unavailable

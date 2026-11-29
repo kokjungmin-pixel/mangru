@@ -60,7 +60,7 @@ def test_live_collect_fills_the_selected_manager(fake):
     assert calls == {"13f": ["0000885062"], "adv1": [("105633", "2026-06-30")], "adv2a": [("105633", "2026-06-30")]}
     assert data["adv1_new"]["people"][0]["name"] == "new-105633" and data["adv1_old"]["people"][0]["name"] == "old-105633"
     assert data["item2_declares_no_change"] is True and data["has_new_filing"] is True
-    assert "P1 기록" in data["notes"] and C.NOT_COMPARED in data["unavailable"]
+    assert "P1 기록" in data["notes"] and not any("문구 비교" in u for u in data["unavailable"])
 
 
 def test_warburg_skips_13f_and_has_no_new_filing(fake):
@@ -136,7 +136,19 @@ def test_live_collect_fills_comparisons(fake):
     data = C.collect_live("demo2")
     assert [(c["kind"], c["name"]) for c in data["person_changes"]] == [("added", "new-105633"), ("removed", "old-105633")]
     assert data["holding_changes"] == [] and "13F 비교표: 확인 불가 (분기가 2개 미만)" in data["unavailable"]
-    assert data["text_changes"] == [] and C.NOT_COMPARED in data["unavailable"]
+    assert data["text_changes"] == []                                    # 같은 Item 8, Item 2 '변경 없음'
+
+
+def test_live_collect_fills_text_changes_only_for_brochures_after_last_check(fake, monkeypatch):
+    _, state = fake
+    listed = "The following material changes have been made: • Item 4.B was updated."
+    monkeypatch.setattr(C, "collect_adv2a", lambda crd, last: (_adv2a("2026-07-13", listed), _adv2a("2026-03-31"), [], []))
+    brown = C.collect_live("demo2")                                      # 07-13 브로셔 > 직전 점검일 06-30
+    assert brown["item2_declares_no_change"] is False
+    assert [(t["item"], t["after"], t["material"]) for t in brown["text_changes"]] == [("2", listed, True)]
+    monkeypatch.setattr(C, "collect_adv2a", lambda crd, last: (_adv2a("2026-03-31", listed), _adv2a("2026-03-31"), [], []))
+    warburg = C.collect_live("demo3")                                    # 03-31 브로셔 ≤ 06-30: 이번 점검 대상 아님
+    assert warburg["text_changes"] == [] and any("이번 점검 대상 아님" in n for n in warburg["notes"])
 
 
 def test_holdings_table_unavailable_only_for_13f_managers(fake, monkeypatch):

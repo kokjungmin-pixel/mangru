@@ -90,18 +90,35 @@ def split_items(pages: list[str]) -> tuple[dict[str, str], dict[str, int]]:
 _NO_CHANGE = re.compile(
     r"no\s+material\s+changes?|not\s+been\s+any\s+material\s+changes?|has\s+not\s+been\s+materially\s+(?:amended|changed)",
     re.IGNORECASE)
+# Item 번호나 글머리표로 바뀐 곳을 나열 (Brown·Warburg). \uf0b7 = Symbol 글꼴 글머리표 (compare._BULLETS 와 같게)
+_LISTED = re.compile("\\bItem\\s+\\d|[•\uf0b7]")
+_ROUTINE = re.compile(r"routine\s+updates?|clarifying\s+changes?", re.IGNORECASE)   # Akre
+_FILED = re.compile(r"\b(?:filed|dated)\b", re.IGNORECASE)   # '지난 제출일' 안내 문장
+# routine 문구를 뺀 나머지에 이런 낱말이 있으면 내용 변경 문장이다 ("routine updates and added a new strategy")
+# 'including' 은 넣지 않고 'updated' 는 브로셔 자체를 고친 경우("updated the brochure")를 빼고 넣는다:
+# "routine updates, including clarifying changes" 는 일상 수정, "updated our fee schedule" 은 내용 변경 (리뷰 11/25)
+_CHANGE_WORD = re.compile(r"\b(?:add(?:ed|s)?|expand(?:ed|s)?|chang(?:ed|es)|amended|revised|"
+                          r"incorporat\w*|remov(?:ed|es)|replac(?:ed|es)|modifi\w*|new|now|"
+                          r"updated(?!\s+(?:the|this)\s+brochure))\b", re.IGNORECASE)
+
+
+def _routine_only(item2: str) -> bool:
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", " ".join(item2.split())) if s]
+    return any(_ROUTINE.search(s) for s in sentences) and all(
+        (_ROUTINE.search(s) or _FILED.search(s)) and not _CHANGE_WORD.search(_ROUTINE.sub(" ", s)) for s in sentences)
 
 
 def item2_declares_no_change(item2: str | None) -> bool | None:
-    """True = '중요 변경 없음' / False = 변경을 적음 / None = 판단 불가(확인 불가로 기록). 규칙은 B3 그대로."""
+    """True = '중요 변경 없음' / False = 변경을 적음 / None = 판단 불가(확인 불가로 기록). PM 11/25 승인 규칙:
+    True 는 '변경 없음' 문장, 또는 routine·clarifying 수정'만' 밝힌 경우(모든 문장이 그 문구이거나 지난 제출일 안내).
+    False 는 Item 번호·글머리표로 바뀐 곳을 나열했거나 다른 내용 문장이 있는 경우.
+    '변경 없음'이라면서 Item 을 나열하거나 600자 이상이면 규칙으로 가를 수 없어 None."""
     if not item2:
         return None
-    hit = bool(_NO_CHANGE.search(item2))
-    if hit and len(item2) < 600:
-        return True
-    if not hit:
-        return False
-    return None
+    listed = bool(_LISTED.search(item2))
+    if _NO_CHANGE.search(item2):
+        return None if listed or len(item2) >= 600 else True
+    return not listed and _routine_only(item2)
 
 
 # ---- 브로셔 받기 → AdvPart2A ----
