@@ -42,9 +42,17 @@ def _own_results(monkeypatch):
     monkeypatch.setattr(G, "run_debate", lambda a, data, demo: {**sample("debate"), "manager_id": data["manager_id"]})
 
 
+def _sample_results(monkeypatch):
+    """분석·토론이 계약 샘플(demo1, 가짜 출처)인 경우를 고정한다. 다른 파트의 실제 함수가 합쳐져도 이 경우를 계속 시험한다
+    (11/29: Data analyze 가 실제 값을 내자 Akre 가 더는 샘플이 아니어서, 저장본에 기대던 이 테스트가 깨졌다)."""
+    monkeypatch.setattr(G, "analyze", lambda data, plan: sample("analysis"))
+    monkeypatch.setattr(G, "run_debate", lambda a, data, demo: sample("debate"))
+
+
 @pytest.mark.parametrize("mid,why", [("demo1", "출처"), ("demo2", "다른 운용사")])
-def test_sample_results_are_not_verified_and_cannot_be_downloaded(mid, why):
+def test_sample_results_are_not_verified_and_cannot_be_downloaded(monkeypatch, mid, why):
     # Codex 재검수: Akre 는 가짜 샘플인데 '검증 통과'·다운로드, Brown 은 진행 줄에 '검증 통과'가 남았다
+    _sample_results(monkeypatch)
     at = _run(NAMES[mid])
     assert not at.exception
     res = at.session_state["result"]
@@ -66,6 +74,19 @@ def test_own_results_download_and_pdf_names_the_same_manager(monkeypatch):
     assert NAMES["demo2"] in _pdf_text(res["pdf"]).splitlines()[0]   # PDF 제목 = 고른 운용사
     at.run()
     assert len(at.get("download_button")) == 1
+
+
+def test_calm_manager_without_debate_is_verified_and_downloads(monkeypatch):
+    # 11/29 E2E v0 의 Akre 경로: 그 운용사 분석에 신호 0건 → 토론 없음(Backend 실제 함수) → 유지 → PDF
+    monkeypatch.setattr(G, "analyze", lambda data, plan: {
+        **sample("analysis"), "manager_id": data["manager_id"], "signals": [], "debate_required": False,
+        "stated_strategy": None, "stated_strategy_evidence": []})
+    at = _run(NAMES["demo1"])
+    res = at.session_state["result"]
+    d = res["state"]["debate"]
+    assert d["manager_id"] == "demo1" and d["held"] is False and d["recommendation"] == "maintain"
+    assert any("검증 통과" in x.value for x in at.success) and "검증 통과" in res["lines"]
+    assert len(at.get("download_button")) == 1 and NAMES["demo1"] in _pdf_text(res["pdf"]).splitlines()[0]
 
 
 def test_warburg_early_exit_shows_info_and_no_pdf():
