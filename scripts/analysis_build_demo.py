@@ -6,8 +6,10 @@
 결과 화면의 신호·설명·전략을 읽어 보고 이상하면 저장본을 지우고 다시 돌린다.
 """
 import json
+import logging
 import os
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -36,6 +38,42 @@ def llm_ready() -> bool:
     return True
 
 
+WAIT_SEC = 60           # 한도에 걸리면 기다렸다가 다시
+MAX_TRIES = 3
+
+
+class _FailureCatcher(logging.Handler):
+    """설명·전략 단계의 "LLM 실패" 경고를 모은다. 하나라도 있으면 저장하지 않는다."""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.failures: list[str] = []
+
+    def emit(self, record):
+        msg = record.getMessage()
+        if "LLM 실패" in msg:
+            self.failures.append(msg)
+
+
+def build_ok(data):
+    """실패 없이 끝날 때까지 최대 MAX_TRIES 번. (결과, 실패 목록)."""
+    catcher = _FailureCatcher()
+    logging.getLogger("src.analysis").addHandler(catcher)
+    try:
+        for attempt in range(1, MAX_TRIES + 1):
+            catcher.failures.clear()
+            result = A.build(data)
+            if not catcher.failures:
+                return result, []
+            print(f"  LLM 실패 {attempt}/{MAX_TRIES}: {catcher.failures[-1]}")
+            if attempt < MAX_TRIES:
+                print(f"  {WAIT_SEC}초 기다렸다가 다시 시도...")
+                time.sleep(WAIT_SEC)
+        return result, list(catcher.failures)
+    finally:
+        logging.getLogger("src.analysis").removeHandler(catcher)
+
+
 def main(ids: list[str]) -> None:
     if not llm_ready():
         return
@@ -47,7 +85,10 @@ def main(ids: list[str]) -> None:
         data = json.loads(path.read_text(encoding="utf-8"))
         data = data.get("result", data)
         reset_call_count()
-        result = A.build(data)
+        result, failures = build_ok(data)
+        if failures:
+            print(f"\n{mid}: LLM 이 계속 실패해서 저장하지 않음. 나중에 `python scripts/analysis_build_demo.py {mid}`")
+            continue
         A._save_cache(data, result)
         print("\n" + "=" * 78)
         print(f"{mid} {data.get('manager_name')}  LLM 호출 {call_count()}번, 토론 필요 {result['debate_required']}")
