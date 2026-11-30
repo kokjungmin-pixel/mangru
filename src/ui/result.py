@@ -1,10 +1,11 @@
 """화면에 그릴 값 만들기 (Frontend · 조재연). 계산은 하지 않고 상태 값을 옮기기만 한다 (B5 "지킬 것").
 Streamlit 없이 테스트할 수 있게 app.py 와 나눴다."""
+import os
 import re
 
 from src.config import DEMO_MANAGERS
 from src.graph import stream_run
-from src.report.format import fmt_change_pp, fmt_count, fmt_usd
+from src.report.format import fmt_change_pp, fmt_count, fmt_usd, unknown_numbers
 from src.report.pdf import render_pdf
 
 
@@ -26,7 +27,10 @@ def progress_line(step: str, s: dict) -> str | None:
         return f"신호 {fmt_count(len(sig), '건')} 감지 (경보 {fmt_count(alerts, '건')}, 관찰 {fmt_count(len(sig) - alerts, '건')})"
     if step == "debate":
         d = s["debate"]
-        return f"토론 완료: 미설명 {fmt_count(d['unexplained_count'], '건')}" if d["held"] else "토론 기준 미달 → 토론 없음"
+        if d["held"]:
+            return f"토론 완료: 미설명 {fmt_count(d['unexplained_count'], '건')}"
+        failed = debate_failed(s)   # 토론이 필요했는데 못 열었으면 '기준 미달'이 아니다 (Codex 12/01)
+        return f"{failed} → 담당자 확인 필요" if failed else "토론 기준 미달 → 토론 없음"
     if step == "draft":
         return "리포트 초안 작성"
     if step == "verify":
@@ -56,6 +60,26 @@ def foreign_sources(urls: list[str], data: dict) -> list[str]:
     if data.get("crd"):
         prefixes.append(f"https://reports.adviserinfo.sec.gov/reports/ADV/{data['crd']}/")
     return [u for u in urls if u not in known and u not in pages and not any(u.startswith(p) for p in prefixes)]
+
+
+def missing_core(s: dict) -> list[str]:
+    """점검에 꼭 필요한데 받지 못한 공시 (Codex 12/01: 수집이 모두 실패해도 '특이 변화 없음 → 유지' PDF 가 나왔다).
+    13F 운용사의 최신 분기 비교(비교표를 못 만들면 수집이 분기를 분석에 넘기지 않는다), ADV Part 1·2A 최신본."""
+    d = s.get("data")
+    if not d:
+        return []
+    out = ["13F 최신 분기 비교"] if (s.get("plan") or {}).get("has_13f") and not d.get("holding_changes") else []
+    return out + [label for key, label in (("adv1_new", "ADV Part 1 최신본"), ("adv2a_new", "ADV 2A 최신본"))
+                  if not d.get(key)]
+
+
+def debate_failed(s: dict) -> str | None:
+    """토론이 필요했는데(분석의 debate_required) 열리지 못했으면 그 사유. 리포트 초안은 이때도 '토론 개시 기준 미달'로
+    적는다(PM draft, xfail) — 화면은 그 문장을 쓰지 않는다 (Codex 12/01)."""
+    a, d = s.get("analysis") or {}, s.get("debate") or {}
+    if not d or not a.get("debate_required") or d.get("held"):
+        return None
+    return next((w for w in d.get("warnings") or [] if w.startswith("토론 실패")), "토론 실패: 사유 확인 불가")
 
 
 def last_check_date(s: dict) -> str | None:
@@ -101,6 +125,13 @@ def verdict(s: dict) -> tuple[str, str]:
     if wrong:   # 다른 운용사 수치·출처가 '검증 통과'로 보이면 안 된다
         return "warning", (f"{'·'.join(wrong)} 결과가 고른 운용사({s['plan']['manager_id']})가 아닌 다른 운용사 것입니다"
                            f"(가짜 샘플).{no_pdf}")
+    missing = missing_core(s)
+    if missing:   # 받지 못한 공시의 변화는 판단하지 않았다 → '변화 없음'으로 보이면 안 된다
+        return "warning", (f"핵심 공시를 받지 못해({', '.join(missing)}) 점검이 완전하지 않습니다. "
+                           f"받지 못한 공시의 변화는 판단하지 않았습니다.{no_pdf}")
+    failed = debate_failed(s)
+    if failed:
+        return "warning", f"토론이 필요한 변화가 있었지만 토론을 완료하지 못했습니다({failed}).{no_pdf}"
     draft, data = s.get("draft") or {}, s.get("data") or {}
     sentences = draft.get("sentences") or []
     urls = [e["url"] for e in draft.get("sources") or []] + [e["url"] for x in sentences for e in x["evidence"]]
@@ -110,13 +141,19 @@ def verdict(s: dict) -> tuple[str, str]:
     unsourced = sum(1 for x in sentences if x["kind"] == "fact" and not x["evidence"])
     if unsourced:
         return "warning", f"근거가 없는 사실 문장이 {fmt_count(unsourced, '개')} 있습니다.{no_pdf}"
+    # 계약의 숫자 검사(Backend·Data 와 같은 함수): 리포트의 숫자 표기가 모두 이 운용사 신호 값으로 설명되는가.
+    # Data 검증(verify_report)이 아직 항상 통과를 돌려줘 틀린 금액($999B)도 '검증 통과'였다 (Codex 12/01)
+    signals = (s.get("analysis") or {}).get("signals") or []
+    unknown = list(dict.fromkeys(t for x in sentences for t in unknown_numbers(x["text"], signals)))
+    if unknown:
+        return "warning", f"신호에 없는 숫자 {fmt_count(len(unknown), '개')}가 리포트에 있습니다(예: {unknown[0]}).{no_pdf}"
     v = s.get("verify")
     if not v:
         return "warning", f"검증 결과가 없습니다.{no_pdf}"
     if not v["passed"]:
         return "warning", (f"검증 실패: 문장 {fmt_count(len(s['removed_sentences']), '개')}를 리포트에서 뺐습니다."
                            " 검증을 통과하지 못한 리포트라 PDF 를 내려받지 않습니다.")
-    return "success", "검증 통과"
+    return "success", "검증 통과 — 출처는 모두 이 운용사의 SEC 공시이고, 리포트의 숫자는 모두 계산된 신호 값과 같습니다."
 
 
 def pdf_file(s: dict) -> tuple[bytes | None, str, str | None]:
@@ -130,8 +167,11 @@ def pdf_file(s: dict) -> tuple[bytes | None, str, str | None]:
         return None, name, "리포트가 만들어지지 않아 PDF 가 없습니다."
     if kind != "success":
         return None, name, message
+    removed = s.get("removed_sentences") or []
+    # PM render_pdf 는 하단에 지운 문장 원문을 다시 싣는다(xfail) → 건수만 넘긴다 (Codex 12/01)
+    shown = [f"근거·숫자 문제로 {fmt_count(len(removed), '개')} 삭제 (원문은 싣지 않음)"] if removed else []
     try:
-        return render_pdf(s), name, None
+        return render_pdf({**s, "removed_sentences": shown}), name, None
     except Exception as e:  # noqa: BLE001 — PDF 실패가 화면 전체를 멈추지 않게
         return None, name, f"PDF 생성 실패: {type(e).__name__}: {e}"
 
@@ -216,20 +256,69 @@ def result_view(s: dict) -> dict | None:
         options.append({"label": head.removesuffix(" (권고)"), "recommended": head.endswith(" (권고)"),
                         "body": body, "sentence": x})
     rec = of("recommendation")
-    return {"recommendation": rec[0]["text"] if rec else None, "signals": cards,
+    view = {"recommendation": rec[0]["text"] if rec else None, "signals": cards,
             "other_changes": [x for x in of("changes") if not ids & set(x["signal_ids"])],
             "other_debate": [x for x in of("debate") if not ids & set(x["signal_ids"])],
-            "options": options, "questions": [x["text"] for x in of("questions")]}
+            "options": options, "questions": [x["text"] for x in of("questions")], "withheld": {}, "note": None}
+    return _withhold(s, view)
+
+
+AREAS = ("recommendation", "changes", "debate", "options", "questions")
+
+
+def _withhold(s: dict, view: dict) -> dict:
+    """믿을 수 없는 칸은 내용을 비우고 이유만 남긴다 (Codex 12/01: PDF 만 막고 화면에는 다른 운용사 토론·
+    사실이 아닌 '토론 기준 미달'·'특이 변화 없음'이 그대로 나왔다). view["withheld"] = {칸: 대신 보일 문장}."""
+    wrong, w = mismatched(s), {}
+    if "분석" in wrong or "리포트" in wrong:
+        w = dict.fromkeys(AREAS, "확인 불가: 이 운용사의 분석 결과가 아닙니다(다른 운용사 샘플이 들어와 보여 주지 않음).")
+    elif "토론" in wrong:
+        w = dict.fromkeys(("recommendation", "debate", "options", "questions"),
+                          "토론 확인 불가: 이 운용사의 토론 결과가 없습니다(다른 운용사 토론이 들어와 보여 주지 않음).")
+    else:
+        if failed := debate_failed(s):
+            w["debate"] = f"토론을 완료하지 못했습니다({failed}). 담당자 확인이 필요합니다."
+        if missing := missing_core(s):
+            if view["signals"]:
+                view["note"] = f"받지 못한 공시({', '.join(missing)})의 변화는 판단하지 않았습니다."
+            else:
+                w.update(dict.fromkeys(AREAS, f"판단 보류: 받지 못한 공시({', '.join(missing)})가 있어 "
+                                              "'특이 변화 없음'으로 볼 수 없습니다."))
+    if "changes" in w:
+        view["signals"], view["other_changes"] = [], []
+    if "debate" in w:
+        view["signals"] = [{**c, "debate": []} for c in view["signals"]]
+        view["other_debate"] = []
+    if "options" in w:
+        view["options"] = []
+    if "questions" in w:
+        view["questions"] = []
+    if "recommendation" in w:
+        view["recommendation"] = None
+    view["withheld"] = w
+    return view
 
 
 def run_check(manager_name: str, demo_mode: bool = True) -> dict:
-    """그래프를 한 번 돌려 화면에 보관할 결과를 만든다."""
+    """그래프를 한 번 돌려 화면에 보관할 결과를 만든다.
+    데모 모드는 저장본만 쓴다(A9): 분석 저장본이 수집본과 안 맞아도 외부 모델을 부르지 않게 실행 동안 LLM_MOCK=1 로 두고,
+    끝나면 원래 값으로 돌린다 (Codex 12/01: 데모에서도 LLM 호출 경로에 들어갔다)."""
     lines, state = [], None
-    for ev in stream_run(f"{manager_name} 반기 점검 준비해줘", demo_mode=demo_mode):
-        state = ev["state"]
-        line = progress_line(ev["step"], state) if ev["step"] != "done" else None
-        if line and line not in lines:
-            lines.append(line)
+    before = os.environ.get("LLM_MOCK")
+    if demo_mode:
+        os.environ["LLM_MOCK"] = "1"
+    try:
+        for ev in stream_run(f"{manager_name} 반기 점검 준비해줘", demo_mode=demo_mode):
+            state = ev["state"]
+            line = progress_line(ev["step"], state) if ev["step"] != "done" else None
+            if line and line not in lines:
+                lines.append(line)
+    finally:
+        if demo_mode:
+            if before is None:
+                os.environ.pop("LLM_MOCK", None)
+            else:
+                os.environ["LLM_MOCK"] = before
     pdf, name, pdf_error = pdf_file(state)
     return {"manager_name": manager_name, "state": state, "lines": lines, "pdf": pdf, "pdf_name": name,
             "pdf_error": pdf_error}

@@ -1,6 +1,7 @@
 """화면 테스트 (Frontend B5·B7). Streamlit AppTest 로 실제 src/app.py 를 돌린다. 데모 저장본(data_cache/demo/<id>/)을 쓴다."""
 import copy
 import io
+import os
 
 import pdfplumber
 import pytest
@@ -76,7 +77,8 @@ def test_akre_real_analysis_is_verified_and_downloads():
     assert s["analysis"]["debate_required"] is False
     assert s["debate"]["manager_id"] == "demo1" and s["debate"]["held"] is False
     assert s["debate"]["recommendation"] == "maintain"
-    assert any("검증 통과" in x.value for x in at.success) and "검증 통과" in res["lines"] and not at.warning
+    assert any(x.value.startswith("검증 통과") for x in at.success) and not at.warning
+    assert any(line.startswith("검증 통과") and "숫자" in line for line in res["lines"])   # 무엇을 확인했는지 밝힌다
     assert len(at.get("download_button")) == 1 and res["pdf_name"] == f"mangru_demo1_{s['draft']['as_of']}.pdf"
     assert NAMES["demo1"] in _pdf_text(res["pdf"]).splitlines()[0]   # PDF 제목 = 고른 운용사
     at.run()                                                         # 버튼 없이 다시 그려도 다운로드가 남는다
@@ -87,7 +89,7 @@ def test_own_results_download_and_pdf_names_the_same_manager(monkeypatch):
     _own_results(monkeypatch)
     at = _run(NAMES["demo2"])
     res = at.session_state["result"]
-    assert any("검증 통과" in x.value for x in at.success) and "검증 통과" in res["lines"]
+    assert any(x.value.startswith("검증 통과") for x in at.success) and any(l.startswith("검증 통과") for l in res["lines"])
     assert len(at.get("download_button")) == 1 and res["pdf_name"] == f"mangru_demo2_{res['state']['draft']['as_of']}.pdf"
     assert NAMES["demo2"] in _pdf_text(res["pdf"]).splitlines()[0]   # PDF 제목 = 고른 운용사
     at.run()
@@ -191,6 +193,12 @@ def test_progress_lines():
     assert progress_line("collect", {**s, "status": "early_exit"}) == "새 공시 없음 → 종료"
     assert progress_line("analyze", {**s, "status": "failed", "notices": ["analyze 단계 오류: boom"]}).startswith("중단")
     sig = [{"level": "alert"}, {"level": "watch"}, {"level": "watch"}]
+    # Codex 12/01: 토론이 필요했는데 실패해도 '토론 기준 미달'로 적었다
+    failed = {"held": False, "unexplained_count": 0, "warnings": ["토론 실패: API 오류"]}
+    assert progress_line("debate", {**s, "analysis": {"debate_required": True}, "debate": failed}) == \
+        "토론 실패: API 오류 → 담당자 확인 필요"
+    assert progress_line("debate", {**s, "analysis": {"debate_required": False}, "debate": {**failed, "warnings": []}}) == \
+        "토론 기준 미달 → 토론 없음"
     assert progress_line("analyze", {**s, "analysis": {"signals": sig}}) == "신호 3건 감지 (경보 1건, 관찰 2건)"
 
 
@@ -200,7 +208,8 @@ def test_verify_rerun_progress_line_is_not_a_final_failure():
                notices=["검증 실패 → analyze부터 재수행 1/2"])
     assert progress_line("verify", s) == "검증 실패 → analyze부터 재수행 1/2"
     assert progress_line("verify", {**s, "notices": []}) == "검증 실패 → 다시 실행"
-    assert progress_line("verify", _state()) == verdict(_state())[1] == "검증 통과"   # 끝난 뒤에는 결과와 같은 기준
+    assert progress_line("verify", _state()) == verdict(_state())[1]                  # 끝난 뒤에는 결과와 같은 기준
+    assert verdict(_state())[1].startswith("검증 통과")
 
 
 def test_mismatch_is_detected_from_state():
@@ -342,19 +351,111 @@ def test_sentence_line_marks_opinion_and_links_sources():
 
 
 def test_brown_screen_has_three_result_columns(monkeypatch):
-    _sample_results(monkeypatch)
+    _own_results(monkeypatch)
     at = _run(NAMES["demo2"])
     assert not at.exception
     labels = [m.value for m in at.markdown]
     for title in ("#### 감지된 변화", "#### 변화별 토론", "#### 선택지별 근거", "#### 미팅 질문"):
         assert title in labels
+    assert any(v.startswith("유지 측:") for v in labels) and any(v.startswith("1. ") for v in labels)
 
 
 def test_recommendation_headline_is_marked_unverified_unless_verified(monkeypatch):
-    _sample_results(monkeypatch)
+    _own_results(monkeypatch)
+    monkeypatch.setattr(G, "verify_report", lambda *a: sample("verify"))   # 같은 운용사지만 검증 실패
     at = _run(NAMES["demo2"])
     assert "### 권고 (미검증): 조건부 유지" in [m.value for m in at.markdown]
     monkeypatch.undo()
     _own_results(monkeypatch)
     at = _run(NAMES["demo2"])
     assert "### 권고: 조건부 유지" in [m.value for m in at.markdown]
+
+
+# ---------- Codex 검수 (2026-12-01) ----------
+def test_wrong_number_with_real_source_is_not_verified(monkeypatch):
+    # Akre 초안에 정상 SEC 링크와 틀린 금액 $999B 를 넣어도 '검증 통과'·PDF 였다(Data 검증 함수가 항상 통과)
+    # → 화면이 계약의 숫자 검사(format.unknown_numbers, 신호 값과 대조)를 직접 한다
+    real = G.draft_report
+
+    def with_wrong_amount(state, today=None):
+        d = real(state, today)
+        p = state["data"]["adv1_new"]
+        ev = {"source": "Form ADV Part 1A", "url": p["url"], "as_of": p["filed_date"], "page": None, "quote": None}
+        d["sentences"].append({"section": "changes", "text": "운용자산 $999B 로 급증", "kind": "fact", "signal_ids": [],
+                               "evidence": [ev]})
+        d["sources"].append(ev)
+        return d
+    monkeypatch.setattr(G, "draft_report", with_wrong_amount)
+    at = _run(NAMES["demo1"])
+    res = at.session_state["result"]
+    assert any("999B" in w.value and "신호에 없는 숫자" in w.value for w in at.warning)
+    assert not at.success and res["pdf"] is None and len(at.get("download_button")) == 0
+
+
+def test_brown_screen_does_not_show_another_managers_debate():
+    # 기본 Brown 화면에 demo1 샘플의 권고·논거·'공동 CIO' 질문이 Brown 신호(준법감시인 교체) 옆에 나왔다(PDF 만 막힘)
+    at = _run(NAMES["demo2"])
+    shown = [m.value for m in at.markdown] + [c.value for c in at.caption]
+    assert not any("공동 CIO" in v or "CIO가 남아" in v for v in shown)
+    assert any("GARRISON" in v for v in shown)                                   # Brown 자기 신호는 그대로
+    assert any(v.startswith("### 권고: 확인 불가") for v in shown)
+    assert not any(v.startswith("### 권고 (미검증)") for v in shown)
+    assert any("토론 확인 불가" in v for v in shown) and len(at.get("download_button")) == 0
+
+
+def test_debate_failure_is_reported_not_called_below_threshold(monkeypatch):
+    # 토론이 필요한데 API 만 실패시켜도 진행 줄·초안·PDF 에 '토론 기준 미달'이 나왔다
+    import src.debate as D
+    monkeypatch.setattr(G, "run_debate", lambda a, d, demo: D._failed(a, "API 오류"))
+    at = _run(NAMES["demo2"])
+    res = at.session_state["result"]
+    assert any(l.startswith("토론 실패") for l in res["lines"]) and not any("기준 미달" in l for l in res["lines"])
+    assert any("토론을 완료하지 못" in w.value for w in at.warning) and res["pdf"] is None
+    shown = [m.value for m in at.markdown]
+    assert not any("토론 개시 기준 미달" in v for v in shown) and any("토론을 완료하지 못" in v for v in shown)
+
+
+def test_missing_core_filings_are_not_reported_as_no_change(monkeypatch):
+    # 공시 수집이 전부 실패해도 '특이 변화 없음 → 유지' PDF 가 나왔다
+    real = G.collect
+
+    def nothing_collected(plan, demo):
+        d = copy.deepcopy(real(plan, demo))
+        d.update(quarters=[], holding_changes=[], adv1_new=None, adv1_old=None, adv2a_new=None, adv2a_old=None,
+                 person_changes=[], text_changes=[], item2_declares_no_change=None, has_new_filing=True,
+                 unavailable=["13F 공시 목록: 확인 불가", "ADV Part 1 최신본: 확인 불가", "ADV 2A 최신본: 확인 불가"])
+        return d
+    monkeypatch.setattr(G, "collect", nothing_collected)
+    at = _run(NAMES["demo2"])
+    res = at.session_state["result"]
+    assert any("핵심 공시" in w.value for w in at.warning) and not at.success and res["pdf"] is None
+    shown = [m.value for m in at.markdown]
+    assert not any(v.startswith("특이 변화 없음") for v in shown) and any("판단 보류" in v for v in shown)
+    assert not any(v.startswith("### 권고") and "유지" in v for v in shown)
+
+
+def test_pdf_lists_removed_sentence_count_not_text(monkeypatch):
+    # PDF 하단에 검증에서 지운 문장 원문이 다시 실렸다(PM render_pdf, xfail) → 화면이 만드는 PDF 에는 건수만 넘긴다
+    _own_results(monkeypatch)
+    monkeypatch.setattr(G, "verify_report", lambda *a: {"passed": True, "failed_step": None, "mismatches": [],
+                                                        "unsupported_idx": [1], "uncited_signals": []})
+    at = _run(NAMES["demo2"])
+    res = at.session_state["result"]
+    gone = res["state"]["removed_sentences"]
+    assert gone == ["임원 1명 제외: LEE, JOHN(공동 CIO)"] and res["pdf"]
+    text = _pdf_text(res["pdf"])
+    assert "LEE, JOHN" not in text and "1개" in text
+
+
+def test_demo_run_never_calls_an_external_model(monkeypatch):
+    # 분석 저장본이 수집본과 안 맞으면 데모 모드에서도 LLM 호출 경로에 들어갔다(LLM_MOCK=0 이면 실제 호출)
+    import src.llm as L
+    from src.ui.result import run_check
+    sent = []
+    monkeypatch.setenv("LLM_MOCK", "0")
+    monkeypatch.setenv("MODEL_ANALYST", "gemini-3.8-flash")
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-not-a-real-key")             # 아래 가짜 전송이 받으므로 쓰이지 않는다
+    monkeypatch.setattr(L, "_send_by_provider", lambda *a, **k: sent.append(a[0]) or ("{}", 0, 0))
+    res = run_check(NAMES["demo2"])
+    assert res["state"]["status"] == "done" and sent == []
+    assert os.environ["LLM_MOCK"] == "0"                                    # 끝나면 원래 설정으로 돌아온다
