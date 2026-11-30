@@ -1,7 +1,9 @@
 """Streamlit 화면 (Frontend · 조재연). 실행: streamlit run src/app.py
-지금 있는 것: 운용사 선택 → 실행 → 진행 상황 → 결과(권고·알림·리포트 문장·출처·운용사 정보) → PDF 다운로드.
+구성(B5): 운용사 선택 → 실행 → 진행 상황 → 결과(권고 한 줄 · 세 칸[감지된 변화 | 변화별 토론 | 선택지별 근거] ·
+미팅 질문 · 13F 비교표 · 알림 · 출처 · 운용사 정보) → PDF 다운로드.
+화면 값은 src/ui/result.py 가 상태에서 옮겨 만들고, 여기서는 그리기만 한다(계산하지 않음).
 실행 결과는 st.session_state 에 두어 화면을 다시 그려도 그래프를 또 돌리지 않고 결과가 남는다 (B5 "지킬 것").
-TODO(조재연): B5 세 칸 구성(신호 카드·토론·선택지)과 실제 모드 스위치.
+TODO(조재연): 실제 모드 스위치(API 키가 있을 때만, A9).
 """
 import sys
 from pathlib import Path
@@ -12,12 +14,15 @@ import streamlit as st
 
 from src.config import DEMO_MANAGERS
 from src.report.draft import OPTION_LABELS
-from src.ui.result import manager_facts, run_check, verdict
+from src.ui.result import holding_table, manager_facts, md, result_view, run_check, sentence_line, verdict
 
-SECTION_TITLES = {"recommendation": "권고", "changes": "감지된 변화", "debate": "토론 요약",
-                  "options": "선택지별 근거", "questions": "미팅 질문"}
 
-st.set_page_config(page_title="망루", page_icon="🗼")
+def _lines(items):
+    for x in items:
+        st.markdown(sentence_line(x))
+
+
+st.set_page_config(page_title="망루", page_icon="🗼", layout="wide")
 st.title("망루 — 위탁운용사 점검 AI")
 st.caption("데모 모드: 미리 받아 둔 SEC 공시 저장본으로 실행합니다.")
 name = st.selectbox("운용사", [m["name"] for m in DEMO_MANAGERS.values()])
@@ -30,29 +35,60 @@ if res:
     s = res["state"]
     st.subheader(f"결과: {res['manager_name']}")
     for line in res["lines"]:
-        st.write(f"✅ {line}")
+        st.write(f"✅ {md(line)}")
     kind, message = verdict(s)
     getattr(st, kind)(message)
+    view = result_view(s)
     if s.get("debate"):
-        st.markdown(f"**권고: {OPTION_LABELS[s['debate']['recommendation']]}** (최종 결정은 담당자)")
+        unverified = " (미검증)" if kind != "success" else ""   # 경고 상태의 권고가 확정처럼 보이지 않게
+        st.markdown(f"### 권고{unverified}: {OPTION_LABELS[s['debate']['recommendation']]}")
+        st.caption((md(view["recommendation"]) + " · " if view and view["recommendation"] else "")
+                   + "공시 변화에 한정한 권고이며 최종 결정은 담당자가 합니다.")
     for label, items in (("알림", s["notices"]), ("확인 불가", s["unavailable"]),
                          ("검증에서 삭제된 문장", s["removed_sentences"])):
         if items:
             with st.expander(f"{label} {len(items)}건"):
                 for it in items:
-                    st.write(f"- {it}")
-    for section, title in SECTION_TITLES.items():
-        rows = [x for x in (s.get("draft") or {}).get("sentences", []) if x["section"] == section]
-        if rows:
-            st.markdown(f"#### {title}")
-            for x in rows:
-                st.write(f"- {x['text']}" + (" (의견)" if x["kind"] == "opinion" else ""))
+                    st.write(f"- {md(it)}")
+    if view:
+        left, mid, right = st.columns(3, gap="medium")
+        with left:
+            st.markdown("#### 감지된 변화")
+            for c in view["signals"]:
+                with st.container(border=True):
+                    st.badge(c["badge"][0], color=c["badge"][1])
+                    st.markdown(f"**{c['title']}**")
+                    _lines(c["changes"])
+            _lines(view["other_changes"])
+        with mid:
+            st.markdown("#### 변화별 토론")
+            for c in view["signals"]:
+                if c["debate"]:
+                    with st.container(border=True):
+                        st.markdown(f"**{c['title']}**")
+                        _lines(c["debate"])
+            _lines(view["other_debate"])
+        with right:
+            st.markdown("#### 선택지별 근거")
+            for o in view["options"]:
+                with st.container(border=True):
+                    st.markdown(f"**{md(o['label'])}**" + (" · 권고" if o["recommended"] else ""))
+                    st.markdown(md(o["body"]) + " _(의견)_")
+        if view["questions"]:
+            st.markdown("#### 미팅 질문")
+            st.markdown("\n".join(f"{i}. {md(q)}" for i, q in enumerate(view["questions"], 1)))
+    table = holding_table(s)
+    if table:   # 수집한 사실 그대로 (해석·신호 판정은 위 '감지된 변화')
+        st.markdown(f"#### {table['title']}")
+        st.dataframe(table["rows"], hide_index=True)
+        st.caption("비중 변화가 큰 순 · 출처: " + " / ".join(
+            f"[{e['source']}, 기준일 {e['as_of']}]({e['url']})" for e in table["evidence"]))
     if (s.get("draft") or {}).get("sources"):
-        with st.expander("출처"):
+        with st.expander(f"출처 {len(s['draft']['sources'])}건"):
             for e in s["draft"]["sources"]:
-                st.write(f"- {e['source']} (기준일 {e['as_of']}) {e['url']}")
+                st.markdown(f"- [{md(e['source'])}]({e['url']}) · 기준일 {e['as_of']}")
     if s.get("data"):
-        st.caption(" · ".join(manager_facts(s)))
+        st.caption(md(" · ".join(manager_facts(s))))
     if res["pdf"]:
         st.download_button("PDF 다운로드", data=res["pdf"], file_name=res["pdf_name"], mime="application/pdf")
     else:

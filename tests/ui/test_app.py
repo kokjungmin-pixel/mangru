@@ -189,3 +189,109 @@ def test_own_sources_are_recognized():
     bad = ["https://adviserinfo.sec.gov/firm/summary/000000", "https://www.sec.gov/Archives/edgar/data/8850620/1/",
            "https://files.adviserinfo.sec.gov/b?BRCHR_VRSN_ID=12", "https://www.sec.gov/foia-services/x"]
     assert foreign_sources(ok + bad, data) == bad
+
+
+# ---------- 13F 비교표 화면 연결 (B4, 11/29 E2E v0) ----------
+def test_holding_table_from_sample_state():
+    from src.ui.result import holding_table
+    t = holding_table({"data": sample("manager_data")})
+    assert "2026Q2 → 2026Q3" in t["title"] and "13F 보유 전체 기준" in t["title"]
+    assert t["rows"] == [{"종목": "EXAMPLE NEW CO", "구분": "신규 편입", "비중 (직전 → 최신)": "0% → 19.1% (+19.1%p)",
+                          "주식 수": "0주 → 10주", "금액": "$0 → $400"}]
+    assert [e["source"] for e in t["evidence"]] == ["Form 13F 2026Q3", "Form 13F 2026Q2"]
+    assert t["evidence"][0]["as_of"] == "2026-09-30" and t["evidence"][0]["url"].startswith("https://www.sec.gov/")
+
+
+def test_holding_table_absent_without_13f_comparison():
+    from src.ui.result import holding_table
+    data = sample("manager_data")
+    assert holding_table({"data": {**data, "holding_changes": []}}) is None
+    assert holding_table({"data": None}) is None
+
+
+def test_brown_screen_shows_13f_table_sorted_by_weight_change():
+    at = _run(NAMES["demo2"])
+    d = at.session_state["result"]["state"]["data"]
+    assert any("13F 보유 전체 기준" in m.value for m in at.markdown)
+    df = at.dataframe[0].value
+    assert len(df) == len(d["holding_changes"]) and df.iloc[0]["종목"].startswith(d["holding_changes"][0]["issuer"])
+
+
+def test_warburg_screen_has_no_13f_table():
+    at = _run(NAMES["demo3"])
+    assert not any("13F 보유 전체 기준" in m.value for m in at.markdown) and len(at.dataframe) == 0
+
+
+# ---------- B5 결과 세 칸: 신호 카드 | 변화별 토론 | 선택지 (12/2~6) ----------
+def _drafted(analysis=None, debate=None):
+    from src.report.draft import draft_report
+    s = {**_state(), "plan": {"manager_id": "demo1", "manager_name": "Example", "has_13f": True, "period": "2026H2"},
+         "analysis": analysis or sample("analysis"), "debate": debate or sample("debate")}
+    return {**s, "draft": draft_report(s)}
+
+
+def test_result_view_groups_report_sentences_by_signal():
+    from src.ui.result import result_view
+    v = result_view(_drafted())
+    assert v["recommendation"] == "변화 2건 중 미설명 2건 → 조건부 유지"
+    c1, c2 = v["signals"]
+    assert (c1["title"], c1["badge"]) == ("변화 1 · 핵심 인력", ("경보", "red"))
+    assert (c2["title"], c2["badge"]) == ("변화 2 · 전략 이탈", ("관찰", "yellow"))
+    assert c1["changes"][0]["text"] == "임원 1명 제외: LEE, JOHN(공동 CIO)" and c1["changes"][0]["evidence"]
+    assert [x["text"].split(":")[0] for x in c1["debate"]] == ["유지 측", "해지 측", "심판"]
+    assert v["other_changes"] == [] and v["other_debate"] == []
+    assert [(o["label"], o["recommended"]) for o in v["options"]] == [("유지", False), ("조건부 유지", True), ("해지 검토", False)]
+    assert v["options"][0]["body"] == "제시된 근거 없음" and len(v["questions"]) == 3
+
+
+def test_result_view_without_signals_shows_no_debate_lines():
+    from src.ui.result import result_view
+    calm = {**sample("analysis"), "signals": [], "debate_required": False}
+    v = result_view(_drafted(calm, {**sample("debate"), "held": False, "verdicts": [], "keep_args": [],
+                                    "terminate_args": [], "unexplained_count": 0, "recommendation": "maintain",
+                                    "questions": []}))
+    assert v["signals"] == [] and [x["text"] for x in v["other_changes"]] == ["특이 변화 없음"]
+    assert v["other_debate"][0]["text"].startswith("토론 개시 기준 미달") and v["questions"] == []
+
+
+def test_result_view_uses_only_sentences_left_after_verification():
+    # 검증에서 지운 문장이 세 칸에 다시 나오면 안 된다 (PDF 하단 재노출과 같은 문제)
+    from src.ui.result import result_view
+    s = _drafted()
+    gone = s["draft"]["sentences"][1]["text"]                         # 첫 신호의 사실 문장
+    s["draft"]["sentences"] = [x for x in s["draft"]["sentences"] if x["text"] != gone]
+    v = result_view(s)
+    assert gone not in [x["text"] for c in v["signals"] for x in c["changes"] + c["debate"]]
+    assert result_view({**s, "draft": None}) is None
+
+
+def test_markdown_text_is_escaped():
+    from src.ui.result import md
+    assert md("운용자산 $12B → $7.8B *주의* ADV_Filing_Data") == r"운용자산 \$12B → \$7.8B \*주의\* ADV_Filing_Data"
+
+
+def test_sentence_line_marks_opinion_and_links_sources():
+    from src.ui.result import sentence_line
+    fact = {"text": "운용자산 $12B", "kind": "fact", "evidence": [
+        {"source": "Form ADV Part 1A", "url": "https://x.example/a.zip#FilingID=1", "as_of": "2026-03-30", "page": None, "quote": None}]}
+    assert sentence_line(fact) == r"운용자산 \$12B · [Form ADV Part 1A, 2026-03-30](https://x.example/a.zip#FilingID=1)"
+    assert sentence_line({"text": "의견 문장", "kind": "opinion", "evidence": []}) == "의견 문장 _(의견)_"
+
+
+def test_brown_screen_has_three_result_columns(monkeypatch):
+    _sample_results(monkeypatch)
+    at = _run(NAMES["demo2"])
+    assert not at.exception
+    labels = [m.value for m in at.markdown]
+    for title in ("#### 감지된 변화", "#### 변화별 토론", "#### 선택지별 근거", "#### 미팅 질문"):
+        assert title in labels
+
+
+def test_recommendation_headline_is_marked_unverified_unless_verified(monkeypatch):
+    _sample_results(monkeypatch)
+    at = _run(NAMES["demo2"])
+    assert "### 권고 (미검증): 조건부 유지" in [m.value for m in at.markdown]
+    monkeypatch.undo()
+    _own_results(monkeypatch)
+    at = _run(NAMES["demo2"])
+    assert "### 권고: 조건부 유지" in [m.value for m in at.markdown]

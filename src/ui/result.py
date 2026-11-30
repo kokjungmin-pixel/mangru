@@ -1,7 +1,7 @@
 """화면에 그릴 값 만들기 (Frontend · 조재연). 계산은 하지 않고 상태 값을 옮기기만 한다 (B5 "지킬 것").
 Streamlit 없이 테스트할 수 있게 app.py 와 나눴다."""
 from src.graph import stream_run
-from src.report.format import fmt_count, fmt_usd
+from src.report.format import fmt_change_pp, fmt_count, fmt_usd
 from src.report.pdf import render_pdf
 
 
@@ -106,6 +106,75 @@ def manager_facts(s: dict) -> list[str]:
     return [f"운용자산 {show(p['aum_usd'], fmt_usd)}", f"직원 {show(p['employees'], lambda n: fmt_count(n, '명'))}",
             f"사모펀드 {show(p['private_funds'], lambda n: fmt_count(n, '개'))}",
             f"기준: ADV 제출일 {p['filed_date']} ({p['url']})"]
+
+
+HOLDING_KINDS = {"new": "신규 편입", "exit": "편출", "held": "계속 보유"}   # 직전에 없음 / 최신에 없음 / 둘 다 있음 (사실만)
+
+
+def holding_table(s: dict) -> dict | None:
+    """13F 분기 비교표(B4) → {"title", "rows", "evidence"}. 표가 없으면 None (13F 제외 운용사, 확인 불가).
+    순서는 collect 가 정한 그대로(비중 변화가 큰 순). 비중은 13F 공시 전체(ETF 포함) 기준이라 Data 지표와 다를 수 있어
+    제목에 밝힌다. 값은 상태 그대로이고 표기만 format.py 로 한다."""
+    d = s.get("data") or {}
+    changes = d.get("holding_changes") or []
+    if not changes or len(d.get("quarters") or []) < 2:
+        return None
+    old, new = d["quarters"][-2], d["quarters"][-1]    # compare_holdings 가 비교한 두 분기
+    rows = [{"종목": h["issuer"] + (f" ({h['ticker']})" if h["ticker"] else ""),
+             "구분": HOLDING_KINDS[h["kind"]],
+             "비중 (직전 → 최신)": fmt_change_pp(h["weight_before"], h["weight_after"]),
+             "주식 수": f"{fmt_count(h['shares_before'], '주')} → {fmt_count(h['shares_after'], '주')}",
+             "금액": f"{fmt_usd(h['value_before'])} → {fmt_usd(h['value_after'])}"} for h in changes]
+    evidence = [{"source": f"Form 13F {q['period']}", "url": q["url"], "as_of": q["report_date"],
+                 "page": None, "quote": None} for q in (new, old)]
+    return {"title": f"13F 보유 비교 ({old['period']} → {new['period']}, 13F 보유 전체 기준)",
+            "rows": rows, "evidence": evidence}
+
+
+# ---------- B5 결과 세 칸 ----------
+LEVEL_BADGES = {"alert": ("경보", "red"), "watch": ("관찰", "yellow")}   # B5: 강조색은 경보(빨강)·관찰(노랑)에만
+SIGNAL_KINDS = {"strategy_drift": "전략 이탈", "key_person": "핵심 인력", "peer_anomaly": "Peer 대비 이상"}
+_MD_SPECIAL = "\\`*~$"   # 밑줄은 넣지 않는다: 단어 안 밑줄(URL·ADV_Filing_Data)은 기울임이 되지 않고, 이스케이프하면 링크가 깨진다
+
+
+def md(text: str) -> str:
+    """Streamlit 마크다운에서 글자 그대로 보이게. '$12B → $7.8B' 가 수식으로, '*' 가 기울임으로 바뀌지 않게 한다."""
+    return "".join("\\" + ch if ch in _MD_SPECIAL else ch for ch in text)
+
+
+def sentence_line(x: dict) -> str:
+    """리포트 문장 한 줄. 사실 문장은 옆에 출처 링크(문서명, 기준일), 의견은 '(의견)' (B5 "지킬 것")."""
+    line = md(x["text"])
+    if x["kind"] == "opinion":
+        return line + " _(의견)_"
+    links = [f"[{md(e['source'])}, {e['as_of']}]({e['url']})" for e in x["evidence"]]
+    return " · ".join([line] + links)
+
+
+def result_view(s: dict) -> dict | None:
+    """검증을 거친 리포트 초안(draft) → 세 칸(신호 카드 | 변화별 토론 | 선택지) + 권고·미팅 질문. 초안이 없으면 None.
+    문장은 초안에 남은 것만 쓴다(검증에서 지운 문장이 화면에 다시 나오지 않게). 신호 등급·종류·순서만 분석 결과에서 가져온다."""
+    draft = s.get("draft")
+    if not draft:
+        return None
+    sentences = draft["sentences"]
+    signals = (s.get("analysis") or {}).get("signals") or []
+    ids = {sig["id"] for sig in signals}
+    of = lambda section: [x for x in sentences if x["section"] == section]
+    cards = [{"id": sig["id"], "title": f"변화 {i} · {SIGNAL_KINDS[sig['kind']]}", "badge": LEVEL_BADGES[sig["level"]],
+              "changes": [x for x in of("changes") if sig["id"] in x["signal_ids"]],
+              "debate": [x for x in of("debate") if sig["id"] in x["signal_ids"]]}
+             for i, sig in enumerate(signals, 1)]
+    options = []
+    for x in of("options"):   # draft 형식 "유지 (권고): 근거 …"
+        head, _, body = x["text"].partition(": ")
+        options.append({"label": head.removesuffix(" (권고)"), "recommended": head.endswith(" (권고)"),
+                        "body": body, "sentence": x})
+    rec = of("recommendation")
+    return {"recommendation": rec[0]["text"] if rec else None, "signals": cards,
+            "other_changes": [x for x in of("changes") if not ids & set(x["signal_ids"])],
+            "other_debate": [x for x in of("debate") if not ids & set(x["signal_ids"])],
+            "options": options, "questions": [x["text"] for x in of("questions")]}
 
 
 def run_check(manager_name: str, demo_mode: bool = True) -> dict:
