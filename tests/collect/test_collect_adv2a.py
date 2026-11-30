@@ -98,8 +98,9 @@ def test_parse_brochure_unreadable_pdf():
     assert part is None and any("PDF" in u for u in unavailable)
 
 
-def _iapd(*details):
-    return {"hits": {"hits": [{"_source": {"iacontent": json.dumps({"brochures": {"brochuredetails": list(details)}})}}]}}
+def _iapd(*details):   # 실제 IAPD 응답 모양: 기본 정보 + 브로셔 목록 (verified.md 11/15)
+    ia = {"basicInformation": {"advFilingDate": "07/13/2026"}, "brochures": {"brochuredetails": list(details)}}
+    return {"hits": {"hits": [{"_source": {"iacontent": json.dumps(ia)}}]}}
 
 
 def test_collect_adv2a_new_and_old(monkeypatch):

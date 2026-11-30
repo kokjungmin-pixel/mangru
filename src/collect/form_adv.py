@@ -288,8 +288,10 @@ def _ia(d) -> dict:
 
 
 def _ia_ok(d) -> bool:
-    """IAPD 회사 정보 응답 모양: iacontent 가 dict 이고, 쓰는 칸(기본 정보의 마지막 ADV 제출일, 브로셔 목록) 중
-    하나 이상이 맞는 모양이다. 빈 내용·다른 모양의 응답이 정상 저장본을 덮어쓰지 않게 (Codex 12/01)."""
+    """IAPD 회사 정보 응답 모양: iacontent 에 이 수집이 쓰는 칸이 모두 맞는 모양으로 있다 — 기본 정보의 마지막 ADV 제출일
+    (basicInformation.advFilingDate, Part 1)과 비어 있지 않은 브로셔 목록(brochures.brochuredetails[], 항목마다
+    brochureVersionID·dateSubmitted, 2A). 필드는 verified.md 11/15. 빈 내용·다른 모양(Codex 12/01)이나 빈 브로셔 목록만 온
+    응답(12/01 재검수)이 정상 저장본을 덮어쓰지 않게 한다."""
     try:
         ia = _ia(d)
     except (TypeError, KeyError, IndexError, ValueError, AttributeError):
@@ -297,9 +299,12 @@ def _ia_ok(d) -> bool:
     if not isinstance(ia, dict):
         return False
     basic, broch = ia.get("basicInformation"), ia.get("brochures")
-    has_basic = isinstance(basic, dict) and isinstance(basic.get("advFilingDate"), str) and bool(basic["advFilingDate"].strip())
-    has_broch = isinstance(broch, dict) and isinstance(broch.get("brochuredetails"), list)
-    return has_basic or has_broch
+    filed = basic.get("advFilingDate") if isinstance(basic, dict) else None
+    details = broch.get("brochuredetails") if isinstance(broch, dict) else None
+    text = lambda v: isinstance(v, str) and bool(v.strip())
+    return (text(filed) and isinstance(details, list) and len(details) > 0
+            and all(isinstance(b, dict) and b.get("brochureVersionID") is not None and text(b.get("dateSubmitted"))
+                    for b in details))
 
 
 def _iacontent(crd: str) -> tuple[dict | None, bool]:

@@ -166,6 +166,17 @@ def test_submissions_shape_check_rejects_wrong_types_and_empty_lists():
     assert [form13f._is_submissions(b) for b in bad] == [False] * len(bad)
 
 
+def test_submissions_13f_rows_need_dates_and_accession():
+    # 12/01 재검수: 13F 행의 필수값이 null 이어도 통과해 정상 저장본을 덮어썼다
+    recent = {"form": ["13F-HR", "10-K"], "reportDate": ["2024-06-30", ""], "filingDate": ["2024-08-14", "2024-03-01"],
+              "accessionNumber": ["a-24-3", "x"]}
+    assert form13f._is_submissions({"filings": {"recent": recent}}) is True        # 13F 가 아닌 행의 빈 날짜는 괜찮다
+    for col, bad in (("reportDate", None), ("reportDate", ""), ("reportDate", "06/30/2024"), ("filingDate", None),
+                     ("accessionNumber", None), ("accessionNumber", " ")):
+        broken = {**recent, col: [bad, recent[col][1]]}
+        assert form13f._is_submissions({"filings": {"recent": broken}}) is False, (col, bad)
+
+
 def test_submissions_in_wrong_shape_is_unavailable_not_an_error(monkeypatch):
     (quarters, notes, unavailable, listed), _ = _run(monkeypatch, {SUB: {"filings": [{"recent": {}}]}})
     assert quarters == [] and listed == {} and any("13F 공시 목록: 확인 불가" in u for u in unavailable)

@@ -75,7 +75,8 @@ def _fake(monkeypatch, zips, iapd_date=None):
         return (v, True) if v is not None and check(v) else (None, False)
     web = {}
     if iapd_date:
-        ia = {"basicInformation": {"advFilingDate": iapd_date}, "brochures": {"brochuredetails": []}}
+        ia = {"basicInformation": {"advFilingDate": iapd_date},          # 실제 IAPD 응답 모양 (verified.md 11/15)
+              "brochures": {"brochuredetails": [{"brochureVersionID": 1, "brochureName": "B", "dateSubmitted": "3/31/2026"}]}}
         web[form_adv.IAPD_FIRM_URL.format(crd=CRD)] = {"hits": {"hits": [{"_source": {"iacontent": json.dumps(ia)}}]}}
     monkeypatch.setattr(form_adv, "sec_zip", sec_zip)
     monkeypatch.setattr(form_adv, "sec_get", sec_get)
@@ -335,12 +336,20 @@ def test_stale_iapd_is_recorded(monkeypatch):
     assert new["filed_date"] == "2026-07-13" and any(form_adv.IAPD_STALE in n for n in notes)
 
 
-def test_iapd_shape_check_needs_a_field_we_use():
-    # Codex 12/01 같은 종류: 빈 내용·다른 모양의 IAPD 응답이 정상 저장본을 덮어쓰지 않게, 쓰는 칸이 하나는 맞아야 통과
+def test_iapd_shape_check_needs_the_fields_we_use():
+    # 빈 내용·다른 모양의 IAPD 응답이 정상 저장본을 덮어쓰지 않게 (Codex 12/01). 12/01 재검수: 빈 브로셔 목록만 와도
+    # 통과해 덮어썼다 → 수집이 쓰는 칸이 모두 맞아야 통과 (basicInformation.advFilingDate + 비어 있지 않은 브로셔 목록)
     wrap = lambda ia: {"hits": {"hits": [{"_source": {"iacontent": ia if isinstance(ia, str) else json.dumps(ia)}}]}}
-    assert form_adv._ia_ok(wrap({"basicInformation": {"advFilingDate": "03/31/2026"}}))
-    assert form_adv._ia_ok(wrap({"brochures": {"brochuredetails": []}}))
-    bad = [wrap({}), wrap({"basicInformation": []}), wrap({"basicInformation": {"advFilingDate": ""}}),
+    basic = {"advFilingDate": "03/31/2026"}
+    one = {"brochureVersionID": 1, "brochureName": "B", "dateSubmitted": "3/31/2026"}
+    assert form_adv._ia_ok(wrap({"basicInformation": basic, "brochures": {"brochuredetails": [one]}}))
+    bad = [wrap({"brochures": {"brochuredetails": []}}),                       # 빈 브로셔 목록만
+           wrap({"basicInformation": basic, "brochures": {"brochuredetails": []}}),
+           wrap({"basicInformation": basic}),
+           wrap({"brochures": {"brochuredetails": [one]}}),
+           wrap({"basicInformation": basic, "brochures": {"brochuredetails": [{**one, "dateSubmitted": None}]}}),
+           wrap({"basicInformation": basic, "brochures": {"brochuredetails": [{**one, "brochureVersionID": None}]}}),
+           wrap({}), wrap({"basicInformation": []}), wrap({"basicInformation": {"advFilingDate": ""}}),
            wrap({"brochures": {"brochuredetails": "x"}}), wrap("not json"), wrap([1]),
            {"hits": {"hits": []}}, {"hits": []}, [], None]
     assert [form_adv._ia_ok(b) for b in bad] == [False] * len(bad)

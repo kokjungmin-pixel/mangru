@@ -2,6 +2,7 @@
 지금 있는 것: 정보표 XML 읽기(parse_infotable), 정리 규칙(clean_rows), 금액 단위(to_usd), 정정본(amendment_type, apply_amendments), 분기 조립(collect_13f). Frontend 문서 B3.
 """
 import math
+import re
 import statistics
 import xml.etree.ElementTree as ET
 
@@ -166,6 +167,9 @@ def _holding(r: dict, e: dict) -> dict:
             "shares_outstanding_partial": bool(e.get("shares_outstanding_partial")), "is_etf": bool(e.get("is_etf"))}
 
 
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
 def _is_submissions(d) -> bool:
     """submissions 응답 모양: filings.recent 의 네 목록이 모두 list 이고 길이가 같으며 비어 있지 않다.
     오류 JSON·빈 목록이 정상 저장본을 덮어쓰지 않게 한다. 칸마다 자료형을 보고 예외를 내지 않는다
@@ -175,7 +179,12 @@ def _is_submissions(d) -> bool:
     if not isinstance(recent, dict):
         return False
     cols = [recent.get(k) for k in ("form", "reportDate", "filingDate", "accessionNumber")]
-    return all(isinstance(c, list) for c in cols) and len({len(c) for c in cols}) == 1 and len(cols[0]) > 0
+    if not (all(isinstance(c, list) for c in cols) and len({len(c) for c in cols}) == 1 and len(cols[0]) > 0):
+        return False
+    # 13F 신고 행은 보고 기준일·제출일(YYYY-MM-DD)과 접수번호가 있어야 한다 — 비면 분기가 말없이 빠진다 (12/01 재검수)
+    date = lambda v: isinstance(v, str) and _ISO_DATE.fullmatch(v) is not None
+    return all(date(rep) and date(filed) and isinstance(acc, str) and acc.strip()
+               for form, rep, filed, acc in zip(*cols) if form in ("13F-HR", "13F-HR/A"))
 
 
 def collect_13f(cik: str, n: int = HISTORY_QUARTERS) -> tuple[list[dict], list[str], list[str], dict[str, str] | None]:
