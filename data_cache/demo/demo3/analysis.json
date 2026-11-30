@@ -1,0 +1,34 @@
+{
+ "fingerprint": "06e32d6523a48f21d83b08113b2c06de25d2c60e7fc5503df35a0a12ef9c18d7",
+ "result": {
+  "manager_id": "demo3",
+  "signals": [],
+  "debate_required": false,
+  "stated_strategy": "기술·금융·헬스케어·산업재 기업에 운영·수익 성장을 중시하는 성장 투자",
+  "stated_strategy_evidence": [
+   {
+    "source": "Form ADV Part 2A Item 8",
+    "url": "https://files.adviserinfo.sec.gov/IAPD/Content/Common/crd_iapd_Brochure.aspx?BRCHR_VRSN_ID=1034638",
+    "as_of": "2026-03-31",
+    "page": 17,
+    "quote": "The Firm focuses on thesis-driven investments in companies with accomplished management teams."
+   },
+   {
+    "source": "Form ADV Part 2A Item 8",
+    "url": "https://files.adviserinfo.sec.gov/IAPD/Content/Common/crd_iapd_Brochure.aspx?BRCHR_VRSN_ID=1034638",
+    "as_of": "2026-03-31",
+    "page": 17,
+    "quote": "Our investment philosophy prioritizes operational performance, especially growth in earnings, rather than exclusively through financial engineering or multiple expansions, positioning the Funds for at"
+   },
+   {
+    "source": "Form ADV Part 2A Item 8",
+    "url": "https://files.adviserinfo.sec.gov/IAPD/Content/Common/crd_iapd_Brochure.aspx?BRCHR_VRSN_ID=1034638",
+    "as_of": "2026-03-31",
+    "page": 17,
+    "quote": "The Firm's investment professionals focus primarily on growth investing in the following core industry sectors: Technology, Financial Services, Healthcare and Industrials."
+   }
+  ],
+  "data_checks": [],
+  "unavailable": []
+ }
+}
