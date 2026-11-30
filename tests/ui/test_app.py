@@ -449,13 +449,15 @@ def test_pdf_lists_removed_sentence_count_not_text(monkeypatch):
 
 def test_demo_run_never_calls_an_external_model(monkeypatch):
     # 분석 저장본이 수집본과 안 맞으면 데모 모드에서도 LLM 호출 경로에 들어갔다(LLM_MOCK=0 이면 실제 호출)
+    import src.analysis as A
     import src.llm as L
     from src.ui.result import run_check
-    sent = []
+    sent, saved = [], []
+    monkeypatch.setattr(A, "_save_cache", lambda data, result: saved.append(data["manager_id"]))   # 실제 저장본에 쓰지 않게
     monkeypatch.setenv("LLM_MOCK", "0")
     monkeypatch.setenv("MODEL_ANALYST", "gemini-3.8-flash")
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-not-a-real-key")             # 아래 가짜 전송이 받으므로 쓰이지 않는다
     monkeypatch.setattr(L, "_send_by_provider", lambda *a, **k: sent.append(a[0]) or ("{}", 0, 0))
     res = run_check(NAMES["demo2"])
-    assert res["state"]["status"] == "done" and sent == []
+    assert res["state"]["status"] == "done" and sent == [] and saved == []
     assert os.environ["LLM_MOCK"] == "0"                                    # 끝나면 원래 설정으로 돌아온다
