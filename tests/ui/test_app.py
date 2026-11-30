@@ -42,9 +42,18 @@ def _own_results(monkeypatch):
     monkeypatch.setattr(G, "run_debate", lambda a, data, demo: {**sample("debate"), "manager_id": data["manager_id"]})
 
 
+def _sample_results(monkeypatch):
+    """분석·토론을 계약 샘플(demo1, 가짜 출처)로 고정한다. 다른 파트 실제 함수가 합쳐져도 가짜 출처 경우를 계속 시험한다
+    (#25 로 Data analyze 가 실제 값을 내면서 Akre 저장본은 더는 샘플이 아니다)."""
+    monkeypatch.setattr(G, "analyze", lambda data, plan: sample("analysis"))
+    monkeypatch.setattr(G, "run_debate", lambda a, data, demo: sample("debate"))
+
+
 @pytest.mark.parametrize("mid,why", [("demo1", "출처"), ("demo2", "다른 운용사")])
-def test_sample_results_are_not_verified_and_cannot_be_downloaded(mid, why):
+def test_sample_results_are_not_verified_and_cannot_be_downloaded(monkeypatch, mid, why):
     # Codex 재검수: Akre 는 가짜 샘플인데 '검증 통과'·다운로드, Brown 은 진행 줄에 '검증 통과'가 남았다
+    if mid == "demo1":   # 가짜 출처: 샘플 분석을 직접 넣는다. demo2 는 저장본 그대로(토론이 아직 demo1 샘플)
+        _sample_results(monkeypatch)
     at = _run(NAMES[mid])
     assert not at.exception
     res = at.session_state["result"]
@@ -55,6 +64,23 @@ def test_sample_results_are_not_verified_and_cannot_be_downloaded(mid, why):
     assert res["pdf"] is None and len(at.get("download_button")) == 0
     at.run()                                                         # 버튼 없이 다시 그려도 결과가 남는다
     assert at.subheader[0].value == f"결과: {NAMES[mid]}" and len(at.get("download_button")) == 0
+
+
+def test_akre_real_analysis_is_verified_and_downloads():
+    # #25 이후 Akre(demo1) 실제 경로: 신호 0건 → 토론 없음 → 유지 → 검증 통과 → PDF
+    at = _run(NAMES["demo1"])
+    assert not at.exception
+    res = at.session_state["result"]
+    s = res["state"]
+    assert s["analysis"]["manager_id"] == "demo1" and s["analysis"]["signals"] == []
+    assert s["analysis"]["debate_required"] is False
+    assert s["debate"]["manager_id"] == "demo1" and s["debate"]["held"] is False
+    assert s["debate"]["recommendation"] == "maintain"
+    assert any("검증 통과" in x.value for x in at.success) and "검증 통과" in res["lines"] and not at.warning
+    assert len(at.get("download_button")) == 1 and res["pdf_name"] == f"mangru_demo1_{s['draft']['as_of']}.pdf"
+    assert NAMES["demo1"] in _pdf_text(res["pdf"]).splitlines()[0]   # PDF 제목 = 고른 운용사
+    at.run()                                                         # 버튼 없이 다시 그려도 다운로드가 남는다
+    assert len(at.get("download_button")) == 1
 
 
 def test_own_results_download_and_pdf_names_the_same_manager(monkeypatch):
