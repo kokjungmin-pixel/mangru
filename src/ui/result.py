@@ -2,6 +2,7 @@
 Streamlit 없이 테스트할 수 있게 app.py 와 나눴다."""
 import re
 
+from src.config import DEMO_MANAGERS
 from src.graph import stream_run
 from src.report.format import fmt_change_pp, fmt_count, fmt_usd
 from src.report.pdf import render_pdf
@@ -57,13 +58,44 @@ def foreign_sources(urls: list[str], data: dict) -> list[str]:
     return [u for u in urls if u not in known and u not in pages and not any(u.startswith(p) for p in prefixes)]
 
 
+def last_check_date(s: dict) -> str | None:
+    """고른 운용사의 직전 점검일. 수집(collect_live)이 새 공시 여부를 가를 때 쓴 값과 같은 설정값(config.DEMO_MANAGERS)."""
+    return (DEMO_MANAGERS.get((s.get("plan") or {}).get("manager_id")) or {}).get("last_check_date")
+
+
+def early_exit_view(s: dict) -> dict | None:
+    """조기 종료(새 공시 없음) → 무엇을 확인했고 왜 끝냈는지 (12/01 PM: Warburg 화면에 보여 줄 것이 없음).
+    수집이 새 공시 여부를 가른 공시마다 최신 제출일과 SEC 원문 링크. 날짜는 상태 그대로이고 비교·계산하지 않는다
+    (조기 종료는 수집이 모든 제출일을 알고 전부 직전 점검일 이하일 때만 난다, collect._has_new_filing)."""
+    if s["status"] != "early_exit" or not s.get("data"):
+        return None
+    d, plan = s["data"], s.get("plan") or {}
+
+    def line(form: str, part: dict | None, label: str = "최신 제출일") -> str:
+        if not part:
+            return f"{form} · 확인 불가"
+        return f"{form} · {label} {part['filed_date']} · [SEC 원문]({part['url']})"
+
+    if plan.get("has_13f"):
+        q = (d.get("quarters") or [None])[-1]
+        first = line("Form 13F", q, f"받은 최신 분기 {q['period']} 제출일" if q else "")
+    else:
+        first = "Form 13F · 쓰지 않음 (주식형 운용사가 아님)"
+    since = last_check_date(s)
+    return {"lines": [first, line("Form ADV Part 1A", d.get("adv1_new")),
+                      line("Form ADV Part 2A 브로셔", d.get("adv2a_new"))],
+            "caption": (f"직전 점검일 {since} · " if since else "")
+                       + "위 공시의 최신 제출일이 모두 직전 점검일 이전이라 분석·토론·리포트 단계를 실행하지 않았습니다."}
+
+
 def verdict(s: dict) -> tuple[str, str]:
     """결과 상태 → (표시 종류 success/info/warning/error, 문장). 진행 줄·결과·PDF 다운로드가 모두 이 기준을 쓴다.
     success(= PDF 허용)는 ① 단계마다 고른 운용사 것 ② 출처와 사실 문장 근거가 모두 그 운용사의 실제 공시 ③ 검증 결과가 있고 통과."""
     if s["status"] == "failed":
         return "error", "점검 중단: " + (" / ".join(s["notices"]) or "원인 확인 필요")
     if s["status"] == "early_exit":
-        return "info", "직전 점검 이후 새 공시가 없어 점검을 끝냈습니다."
+        since = f"직전 점검일({d}) 이후" if (d := last_check_date(s)) else "직전 점검 이후"
+        return "info", f"{since} 새 공시가 없어 분석·토론 없이 점검을 끝냈습니다."
     no_pdf = " 검증되지 않은 결과라 PDF 를 내려받지 않습니다."
     wrong = mismatched(s)
     if wrong:   # 다른 운용사 수치·출처가 '검증 통과'로 보이면 안 된다
@@ -92,6 +124,8 @@ def pdf_file(s: dict) -> tuple[bytes | None, str, str | None]:
     mid = (s.get("plan") or {}).get("manager_id", "unknown")
     name = f"mangru_{mid}_{(s.get('draft') or {}).get('as_of', '')}.pdf"
     kind, message = verdict(s)
+    if s["status"] == "early_exit":
+        return None, name, "새 공시가 없어 리포트·PDF 를 만들지 않았습니다. 확인한 공시는 위 목록에 있습니다."
     if s["status"] != "done" or not s.get("draft"):
         return None, name, "리포트가 만들어지지 않아 PDF 가 없습니다."
     if kind != "success":

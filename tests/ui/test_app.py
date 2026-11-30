@@ -104,6 +104,38 @@ def test_warburg_early_exit_shows_info_and_no_pdf():
     assert any("새 공시" in i.value for i in at.info)
 
 
+def test_warburg_early_exit_shows_checked_filings_with_sources():
+    # 12/01 PM: Warburg 는 '새 공시 없음'으로 끝나 보여 줄 것이 없었다 → 무엇을 확인했고 왜 끝냈는지 근거(제출일·SEC 원문)를 보인다.
+    # 저장본(06-30 기준)은 그대로 둔다: 조기 종료는 11/17 결정의 시나리오(아무 데나 경보를 울리지 않음)
+    at = _run(NAMES["demo3"])
+    assert not at.exception
+    d = at.session_state["result"]["state"]["data"]
+    assert any("2026-06-30" in i.value and "새 공시" in i.value for i in at.info)   # 직전 점검일을 밝힌다
+    shown = [m.value for m in at.markdown]
+    assert "#### 확인한 공시" in shown
+    for key, form in (("adv1_new", "Form ADV Part 1A"), ("adv2a_new", "Form ADV Part 2A")):
+        line = next(v for v in shown if v.startswith(form))
+        assert d[key]["filed_date"] in line and f"]({d[key]['url']})" in line
+    assert any(v.startswith("Form 13F") and "쓰지 않음" in v for v in shown)
+    assert any("2026-06-30" in c.value and "분석·토론" in c.value for c in at.caption)
+    assert len(at.get("download_button")) == 0 and any("새 공시가 없어" in c.value for c in at.caption)
+    at.run()                                                         # 다시 그려도 근거가 남는다
+    assert "#### 확인한 공시" in [m.value for m in at.markdown]
+
+
+def test_early_exit_view_for_13f_manager_and_missing_filing():
+    from src.ui.result import early_exit_view
+    data = sample("manager_data")
+    s = _state(status="early_exit", plan={"manager_id": "demo1", "manager_name": "Akre", "has_13f": True}, data=data)
+    lines = early_exit_view(s)["lines"]
+    q = data["quarters"][-1]
+    assert lines[0].startswith("Form 13F") and q["period"] in lines[0] and q["filed_date"] in lines[0]
+    assert f"]({q['url']})" in lines[0]
+    gone = early_exit_view({**s, "data": {**data, "adv2a_new": None}})["lines"]
+    assert any(x.startswith("Form ADV Part 2A") and "확인 불가" in x for x in gone)   # 없으면 지어내지 않는다
+    assert early_exit_view(_state()) is None and early_exit_view(_state(status="early_exit")) is None
+
+
 def test_verify_failure_blocks_download(monkeypatch):
     # 검증 실패 PDF 는 하단에 지운 수치가 다시 실린다(PM pdf.py, xfail) → 화면에서 내려받지 못하게
     _own_results(monkeypatch)
@@ -135,7 +167,10 @@ def test_verdict_and_pdf_file_for_each_status():
     assert verdict(_state(status="early_exit"))[0] == "info"
     assert verdict(_state(verify={"passed": False}, removed_sentences=["a"]))[0] == "warning"
     pdf, name, why = pdf_file(_state(status="early_exit"))
-    assert pdf is None and why and name.startswith("mangru_demo2_")
+    assert pdf is None and "새 공시가 없어" in why and name.startswith("mangru_demo2_")
+    assert "2026-06-30" in verdict(_state(status="early_exit"))[1]                  # 설정의 직전 점검일
+    unknown = _state(status="early_exit", plan={"manager_id": "x", "manager_name": "X", "has_13f": True})
+    assert verdict(unknown)[1].startswith("직전 점검 이후")                          # 모르면 날짜를 지어내지 않는다
     assert verdict(_state(verify=None))[0] == "warning" and "검증 결과" in verdict(_state(verify=None))[1]
 
 

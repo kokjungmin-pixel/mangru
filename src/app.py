@@ -15,7 +15,8 @@ import streamlit as st
 from src.config import DEMO_MANAGERS
 from src.report.draft import OPTION_LABELS
 from src.report.format import fmt_count
-from src.ui.result import holding_table, manager_facts, md, result_view, run_check, sentence_line, verdict
+from src.ui.result import (early_exit_view, holding_table, manager_facts, md, result_view, run_check, sentence_line,
+                           verdict)
 
 
 def _lines(items):
@@ -39,6 +40,12 @@ if res:
         st.write(f"✅ {md(line)}")
     kind, message = verdict(s)
     getattr(st, kind)(message)
+    exit_view = early_exit_view(s)
+    if exit_view:   # 새 공시 없음: 무엇을 확인하고 왜 끝냈는지 (제출일·SEC 원문)
+        st.markdown("#### 확인한 공시")
+        for line in exit_view["lines"]:
+            st.markdown(line)
+        st.caption(exit_view["caption"])
     view = result_view(s)
     if s.get("debate"):
         unverified = " (미검증)" if kind != "success" else ""   # 경고 상태의 권고가 확정처럼 보이지 않게
