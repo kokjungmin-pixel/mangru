@@ -212,12 +212,17 @@ def test_progress_lines():
     assert progress_line("analyze", {**s, "status": "failed", "notices": ["analyze 단계 오류: boom"]}).startswith("중단")
     sig = [{"level": "alert"}, {"level": "watch"}, {"level": "watch"}]
     # Codex 12/01: 토론이 필요했는데 실패해도 '토론 기준 미달'로 적었다
-    failed = {"held": False, "unexplained_count": 0, "warnings": ["토론 실패: API 오류"]}
-    assert progress_line("debate", {**s, "analysis": {"debate_required": True}, "debate": failed}) == \
-        "토론 실패: API 오류 → 담당자 확인 필요"
-    assert progress_line("debate", {**s, "analysis": {"debate_required": False}, "debate": {**failed, "warnings": []}}) == \
-        "토론 기준 미달 → 토론 없음"
-    assert progress_line("analyze", {**s, "analysis": {"signals": sig}}) == "신호 3건 감지 (경보 1건, 관찰 2건)"
+    failed = {"manager_id": "demo3", "held": False, "unexplained_count": 0, "warnings": ["토론 실패: API 오류"]}
+    required = {"manager_id": "demo3", "debate_required": True}
+    assert progress_line("debate", {**s, "analysis": required, "debate": failed}) == "토론 실패: API 오류 → 담당자 확인 필요"
+    assert progress_line("debate", {**s, "analysis": {**required, "debate_required": False},
+                                    "debate": {**failed, "warnings": []}}) == "토론 기준 미달 → 토론 없음"
+    assert progress_line("analyze", {**s, "analysis": {"manager_id": "demo3", "signals": sig}}) == \
+        "신호 3건 감지 (경보 1건, 관찰 2건)"
+    # 다른 운용사 결과면 진행 줄도 확인 불가 (12/01 재검수)
+    assert progress_line("analyze", {**s, "analysis": {"manager_id": "demo1", "signals": sig}}).startswith("분석 확인 불가")
+    assert progress_line("debate", {**s, "analysis": required, "debate": {**failed, "manager_id": "demo1", "held": True}}) \
+        .startswith("토론 확인 불가")
 
 
 def test_verify_rerun_progress_line_is_not_a_final_failure():
@@ -421,6 +426,17 @@ def test_brown_screen_does_not_show_another_managers_debate():
     assert any(v.startswith("### 권고: 확인 불가") for v in shown)
     assert not any(v.startswith("### 권고 (미검증)") for v in shown)
     assert any("토론 확인 불가" in v for v in shown) and len(at.get("download_button")) == 0
+    # 12/01 재검수: 결과 칸은 '토론 확인 불가'인데 진행 줄에는 샘플의 '토론 완료: 미설명 2건'이 남았다
+    lines = at.session_state["result"]["lines"]
+    assert any(l.startswith("토론 확인 불가") for l in lines) and not any(l.startswith("토론 완료") for l in lines)
+
+
+def test_progress_lines_do_not_show_another_managers_analysis(monkeypatch):
+    _sample_results(monkeypatch)                                       # 분석·토론 모두 demo1 샘플, 고른 것은 demo2
+    at = _run(NAMES["demo2"])
+    lines = at.session_state["result"]["lines"]
+    assert any(l.startswith("분석 확인 불가") for l in lines) and not any(l.startswith("신호 ") for l in lines)
+    assert any(l.startswith("토론 확인 불가") for l in lines) and not any(l.startswith("토론 완료") for l in lines)
 
 
 def test_debate_failure_is_reported_not_called_below_threshold(monkeypatch):

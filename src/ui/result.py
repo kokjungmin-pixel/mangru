@@ -33,11 +33,15 @@ def progress_line(step: str, s: dict) -> str | None:
         d = s["data"]
         return f"수집 완료: 13F {fmt_count(len(d['quarters']), '개')} 분기, ADV 신·구본 (확인 불가 {fmt_count(len(d['unavailable']), '건')})"
     if step == "analyze":
+        if _foreign(s, "analysis"):   # 결과 칸과 같은 운용사 일치 기준 (12/01 재검수)
+            return "분석 확인 불가: 다른 운용사 분석이 들어옴"
         sig = s["analysis"]["signals"]
         alerts = sum(1 for x in sig if x["level"] == "alert")
         return f"신호 {fmt_count(len(sig), '건')} 감지 (경보 {fmt_count(alerts, '건')}, 관찰 {fmt_count(len(sig) - alerts, '건')})"
     if step == "debate":
         d = s["debate"]
+        if _foreign(s, "debate"):     # 샘플의 '토론 완료: 미설명 2건'이 남지 않게 (12/01 재검수)
+            return "토론 확인 불가: 이 운용사의 토론 결과가 없음"
         if d["held"]:
             return f"토론 완료: 미설명 {fmt_count(d['unexplained_count'], '건')}"
         failed = debate_failed(s)   # 토론이 필요했는데 못 열었으면 '기준 미달'이 아니다 (Codex 12/01)
@@ -51,6 +55,11 @@ def progress_line(step: str, s: dict) -> str | None:
         kind, message = verdict(s)     # 결과 표시·다운로드와 같은 기준
         return "화면 확인만 통과 (원문 대조 전 → 최종 PDF 보류)" if message == SCREEN_ONLY else message
     return None
+
+
+def _foreign(s: dict, key: str) -> bool:
+    """그 단계 결과가 고른 운용사 것이 아닌가 (mismatched 와 같은 기준, 진행 줄용)."""
+    return bool(s.get(key)) and s[key].get("manager_id") != (s.get("plan") or {}).get("manager_id")
 
 
 def mismatched(s: dict) -> list[str]:
