@@ -1,6 +1,6 @@
 """신·구본 비교 테스트 (Frontend B4). 사실만 나란히 놓는다 — 해석·신호는 Data."""
-from src.collect.compare import compare_holdings, compare_people, person_key
-from src.state import HoldingChange, PersonChange
+from src.collect.compare import compare_holdings, compare_people, compare_text, paragraphs, person_key
+from src.state import HoldingChange, PersonChange, TextChange
 from src.validate import validate
 
 
@@ -133,3 +133,174 @@ def test_duplicate_person_is_left_out_and_recorded():
     rows, unavailable = compare_people(new, old, "2026-06-30")
     assert sorted((r["kind"], r["name"]) for r in rows) == [("added", "E, F"), ("removed", "C, D")]
     assert any("A, B" in u and "여러 번" in u for u in unavailable)
+
+
+# ---------- Codex 검수 (2026-11-23) ----------
+def test_latest_listed_quarter_missing_is_unavailable():
+    qs = [_q("2026Q1", _h("A", 1, 1)), _q("2026Q2", _h("A", 2, 1))]
+    rows, unavailable = compare_holdings(qs, latest_listed="2026Q3")
+    assert rows == [] and any("2026Q3" in u for u in unavailable)
+    rows, unavailable = compare_holdings(qs, latest_listed="2026Q2")
+    assert rows and unavailable == []
+
+
+def test_non_finite_values_are_unavailable():
+    for bad in (float("nan"), float("inf"), -1.0):
+        rows, unavailable = compare_holdings([_q("2026Q1", _h("A", 5, 1), _h("B", bad, 1)), _q("2026Q2", _h("A", 5, 1))])
+        assert rows == [] and any("2026Q1" in u and "숫자" in u for u in unavailable)
+    rows, unavailable = compare_holdings([_q("2026Q1", _h("A", 5, float("nan"))), _q("2026Q2", _h("A", 5, 1))])
+    assert rows == [] and unavailable
+
+
+def test_different_surname_is_a_different_person():
+    assert person_key(_p("LEE, JAMES, PARK")) != person_key(_p("PARK, JAMES, LEE"))
+    assert person_key(_p("SMITH JR, JOHN")) == person_key(_p("John Smith Jr."))
+    old = _adv1("2026-03-31", _p("LEE, JAMES, PARK", title="CIO"))
+    new = _adv1("2026-07-13", _p("PARK, JAMES, LEE", title="CIO"))
+    rows, _ = compare_people(new, old, "2026-06-30")
+    assert sorted(r["kind"] for r in rows) == ["added", "removed"]       # 임원 교체가 0건이 되면 안 된다
+
+
+def test_blank_title_or_ownership_is_unavailable_not_a_change():
+    old = _adv1("2026-03-31", _p("LEE, KEITH", title="CEO", own="NA"))
+    new = _adv1("2026-07-13", _p("LEE, KEITH", title="", own=None))
+    rows, unavailable = compare_people(new, old, "2026-06-30")
+    assert rows == []
+    assert any("직함" in u and "LEE, KEITH" in u for u in unavailable)
+    assert any("지분 코드" in u and "LEE, KEITH" in u for u in unavailable)
+
+
+def test_blank_entity_type_is_unavailable_not_added_and_removed():
+    old = _adv1("2026-03-31", _p("LEE, KEITH", title="CEO"), _p("BROWN, EDDIE"))
+    new = _adv1("2026-07-13", _p("LEE, KEITH", title="CEO", kind=None), _p("BROWN, EDDIE"))
+    rows, unavailable = compare_people(new, old, "2026-06-30")
+    assert rows == [] and any("개인·법인" in u and "LEE, KEITH" in u for u in unavailable)
+
+
+# ---------- ADV 2A 문구 비교 → TextChange (PM 11/25 승인 규칙) ----------
+def test_paragraphs_without_blank_lines_split_at_sentence_end_before_capital_or_bullet():
+    # pdfplumber 글에는 빈 줄이 없다 (verified.md 11/21). 줄 끝 '.'·':' + 다음 줄 대문자·'•' 에서만 나눈다
+    text = ("We buy and hold a small number of businesses. The\n"
+            "methods include fundamental research.\n"
+            "The Adviser employs the following strategies:\n"
+            "• Concentrated equity\n"
+            "Risks include market risk,\n"
+            "Liquidity risk and others.\n"
+            "smaller companies may lack resources.")
+    assert paragraphs(text) == [
+        "We buy and hold a small number of businesses. The\nmethods include fundamental research.",
+        "The Adviser employs the following strategies:",
+        "• Concentrated equity\nRisks include market risk,\nLiquidity risk and others.\nsmaller companies may lack resources."]
+
+
+def test_paragraphs_use_blank_lines_when_present():
+    assert paragraphs("First para.\nStill first.\n\n  \nSecond para.\nThird?") == \
+        ["First para.\nStill first.", "Second para.\nThird?"]
+
+
+def _p2a(filed, item8, item2="We made routine updates and clarifying changes.", url=None):
+    return {"filed_date": filed, "url": url or f"https://x/{filed}.pdf", "items": {"2": item2, "8": item8},
+            "pages": {"2": 2, "8": 6}}
+
+
+LONG = ("The Adviser invests in a concentrated portfolio of high quality businesses with strong returns on capital, "
+        "talented management teams and attractive reinvestment opportunities, and holds them for many years.")
+RISK = ("Concentration risk. Because client portfolios hold a small number of securities, the decline of a single "
+        "holding can have a large effect on the value of the account and on its performance over time, especially "
+        "in volatile markets.")
+
+
+def test_date_only_change_is_not_material():
+    old = _p2a("2025-03-28", LONG + "\nAssets were valued as of December 31, 2024.\n" + RISK)
+    new = _p2a("2026-03-31", LONG + "\nAssets were valued as of March 31, 2026.\n" + RISK)
+    rows, notes, unavailable = compare_text(new, old, "2025-12-31", True)
+    assert rows == [] and notes == [] and unavailable == []
+
+
+def test_rewritten_paragraph_is_material_with_before_and_after():
+    swapped = ("The Adviser invests in a diversified portfolio of fast growing small businesses with strong revenue "
+               "growth, talented founders and attractive reinvestment opportunities, and trades them actively using "
+               "leverage.")                                            # LONG 과 유사도 0.60: 같은 문단을 고쳐 씀
+    old = _p2a("2025-03-28", LONG + "\n" + RISK)
+    new = _p2a("2026-03-31", swapped + "\n" + RISK)
+    rows, _, _ = compare_text(new, old, "2025-12-31", True)
+    for r in rows:
+        validate(r, TextChange)
+    assert [(r["item"], r["before"], r["after"], r["material"]) for r in rows] == [("8", LONG, swapped, True)]
+    ev_new, ev_old = rows[0]["evidence"]
+    assert (ev_new["source"], ev_new["as_of"], ev_new["page"], ev_new["quote"]) == \
+        ("Form ADV Part 2A Item 8", "2026-03-31", 6, swapped[:200])
+    assert (ev_old["as_of"], ev_old["quote"]) == ("2025-03-28", LONG[:200])
+
+
+def test_small_wording_edit_is_recorded_but_not_material():
+    edited = LONG.replace("talented management teams", "talented and honest management teams")
+    rows, _, _ = compare_text(_p2a("2026-03-31", edited + "\n" + RISK), _p2a("2025-03-28", LONG + "\n" + RISK),
+                              "2025-12-31", True)
+    assert [(r["before"], r["after"], r["material"]) for r in rows] == [(LONG, edited, False)]
+
+
+def test_added_or_removed_paragraph_is_material_only_from_200_chars():
+    short = "Cash is held at a custodian bank."
+    added = ("ESG integration. The Adviser now considers environmental, social and governance factors in every "
+             "investment decision and may exclude companies that fail its screens, which can reduce long-term returns.")
+    assert len(short) < 200 <= len(added)
+    rows, _, _ = compare_text(_p2a("2026-03-31", LONG + "\n" + added + "\n" + short),
+                              _p2a("2025-03-28", LONG + "\n" + RISK), "2025-12-31", True)
+    got = {(r["before"][:5], r["after"][:5]): r["material"] for r in rows}
+    assert got == {("", "ESG i"): True, ("", "Cash "): False, ("Conce", ""): True}   # RISK 는 사라짐
+    removed = next(r for r in rows if not r["after"])
+    assert [e["source"] for e in removed["evidence"]] == ["Form ADV Part 2A Item 8 (직전본)"]
+
+
+def test_rewrapped_paragraphs_are_not_material():
+    # 리뷰 11/25: Warburg 2025→2026 실질 변경 119건 중 11건은 글이 상대편 원문에 그대로 있고 문단 경계만 달랐다.
+    # 직전본은 두 문장이 한 줄(한 문단), 최신본은 줄을 나눠 두 문단 → 고친 문단·새 문단으로 잡혀도 실질 변경은 아니다
+    old = _p2a("2025-03-28", LONG + " " + RISK)
+    new = _p2a("2026-03-31", LONG + "\n" + RISK)
+    rows, _, _ = compare_text(new, old, "2025-12-31", True)
+    assert rows and not any(r["material"] for r in rows)
+    rows, _, _ = compare_text(_p2a("2026-03-31", LONG + " " + RISK), _p2a("2025-03-28", LONG + "\n" + RISK),
+                              "2025-12-31", True)                          # 반대로 두 문단 → 한 문단
+    assert rows and not any(r["material"] for r in rows)
+    added = ("ESG integration. The Adviser now considers environmental, social and governance factors in every "
+             "investment decision and may exclude companies that fail its screens, which can reduce long-term returns.")
+    rows, _, _ = compare_text(_p2a("2026-03-31", LONG + "\n" + RISK + "\n" + added), old, "2025-12-31", True)
+    assert [r["after"][:5] for r in rows if r["material"]] == ["ESG i"]    # 진짜 새 문단은 그대로 실질 변경
+
+
+def test_item2_declared_change_is_recorded_only_for_brochures_after_last_check():
+    brown_item2 = "The following material changes have been made: • Item 4.B was updated for Types of Advisory Services"
+    old = _p2a("2026-03-31", LONG)
+    new = _p2a("2026-07-13", LONG, item2=brown_item2)
+    rows, notes, _ = compare_text(new, old, "2026-06-30", False)
+    assert [(r["item"], r["before"], r["after"], r["material"]) for r in rows] == [("2", "", brown_item2, True)]
+    assert (rows[0]["evidence"][0]["page"], rows[0]["evidence"][0]["quote"]) == (2, brown_item2[:200])
+    assert compare_text(new, old, "2026-06-30", True)[0] == []     # '중요 변경 없음'이면 Item 2 기록 없음
+    # Akre 06-30: 브로셔를 03-31 에 냈다 → 이번 점검 대상 아님. Item 2 도, Item 8 비교도 하지 않는다
+    akre = _p2a("2026-03-31", LONG, item2=brown_item2)
+    rows, notes, unavailable = compare_text(akre, akre, "2026-06-30", False)
+    assert rows == [] and unavailable == [] and any("이번 점검 대상 아님" in n for n in notes)
+
+
+def test_no_previous_brochure_handles_item2_only():
+    rows, _, unavailable = compare_text(_p2a("2026-07-13", LONG, item2="Item 4.E was amended."), None, None, False)
+    assert [r["item"] for r in rows] == ["2"] and "ADV 2A 문구 비교: 이전본 없음 → Item 2 만 처리" in unavailable
+
+
+def test_missing_item8_or_item2_judgement_is_unavailable():
+    old = _p2a("2025-03-28", LONG)
+    del old["items"]["8"]
+    rows, _, unavailable = compare_text(_p2a("2026-03-31", LONG), old, "2025-12-31", None)
+    assert rows == []
+    assert any("Item 8" in u and "직전본" in u for u in unavailable)
+    assert any("Item 2" in u and "확인 불가" in u for u in unavailable)
+    assert compare_text(None, old, "2025-12-31", None) == ([], [], ["ADV 2A 문구 비교: 확인 불가 (최신본 없음)"])
+
+
+def test_symbol_font_bullet_is_the_same_as_dot_bullet():
+    # Akre 2025본 글머리표는 Symbol 글꼴 U+F0B7, 2026본은 '•'. 글자만 달라 문단이 다르게 나뉘면 가짜 실질 변경 20건 (verified.md 11/25)
+    body = "The Adviser employs the following investment strategies:\n{b} Equity. " + LONG + "\n{b} Concentration. " + RISK
+    old, new = _p2a("2025-03-28", body.format(b=chr(0xF0B7))), _p2a("2026-03-31", body.format(b="•"))
+    assert len(paragraphs(old["items"]["8"])) == len(paragraphs(new["items"]["8"])) == 3
+    assert compare_text(new, old, "2025-12-31", True)[0] == []

@@ -56,6 +56,50 @@ def test_item2_declares_no_change():
     assert item2_declares_no_change("") is None and item2_declares_no_change(None) is None
 
 
+# 데모 3곳 2026본 Item 2 원문 (verified.md 2026-11-21)
+AKRE_ITEM2 = ("Since the Adviser’s last annual update of the brochure, which was filed on March 28, 2025, the Adviser has\n"
+              "made routine updates and clarifying changes to the brochure.")
+BROWN_ITEM2 = ("This Brochure dated updates and replaces the annual amendment filed on March 30, 2026.\n"
+               "The following material changes have been made since our last annual amendment: • Item 4.B was updated "
+               "for Types of Advisory Services\n•\nItem 4.E was amended to update the Assets Under Management as of\n"
+               "6/30/2026 •\nItem 5.A was updated for Adviser Compensation •")
+WARBURG_ITEM2 = ("The Firm filed its most recent Form ADV Part 2 on March 28, 2025. This annual amendment updates and\n"
+                 "incorporates additional disclosures regarding the description of the business practices of Warburg Pincus\n"
+                 "Additionally, the brochure reflects certain routine updates made throughout the brochure for clarity and\n"
+                 "consistency, and supplements existing disclosures relating to Warburg Pincus’ practices and related\n"
+                 "potential conflicts of interest, including with respect to Item 4. Advisory Business, Item 5. Fees and")
+
+
+def test_item2_routine_only_is_no_material_change():
+    # PM 11/25: routine·clarifying 수정'만' 밝혔으면 '중요 변경 없음'(True). 다른 내용 문장이 하나라도 있으면 False
+    assert item2_declares_no_change(AKRE_ITEM2) is True
+    assert item2_declares_no_change("Our last annual update was filed on March 28, 2025. Since then, we have made "
+                                    "routine updates and clarifying changes to the brochure.") is True
+    assert item2_declares_no_change("We made routine updates. We also expanded our investment universe to include "
+                                    "emerging markets.") is False
+    assert item2_declares_no_change("We made routine updates and added a new small-cap strategy.") is False
+    # 'updated'·'including' 은 일상 수정을 설명할 때도 쓰는 말이라 내용 변경 낱말이 아니다 (리뷰 11/25)
+    assert item2_declares_no_change("Since our last annual update filed on March 28, 2025, we have made routine "
+                                    "updates, including clarifying changes.") is True
+    assert item2_declares_no_change("Since the last annual amendment filed on March 28, 2025, we have updated the "
+                                    "brochure for routine updates only.") is True
+    assert item2_declares_no_change("We made routine updates. We now invest in private credit.") is False
+    # 'updated' 는 브로셔 자체를 고쳤다는 뜻일 때만 일상 수정. 다른 것을 고쳤으면 내용 변경 (리뷰 11/25)
+    assert item2_declares_no_change("Since our last annual update filed on March 28, 2025, we made routine updates "
+                                    "and updated our fee schedule.") is False
+
+
+def test_item2_listing_items_is_a_declared_change():
+    assert item2_declares_no_change(BROWN_ITEM2) is False
+    assert item2_declares_no_change(WARBURG_ITEM2) is False        # routine 문장이 있어도 Item 을 나열하면 False
+    # Symbol 글꼴 글머리표(U+F0B7, Akre 2025본)로 나열해도 '•' 와 같다 (리뷰 11/25)
+    listed = "Since our last update filed on March 28, 2025, we made routine updates and the following: {} Fee schedule."
+    assert item2_declares_no_change(listed.format("•")) is False
+    assert item2_declares_no_change(listed.format("\uf0b7")) is False
+    # '중요 변경 없음'이라면서 Item 을 나열하면 규칙으로는 가를 수 없다 → None (확인 불가)
+    assert item2_declares_no_change("There have been no material changes. Item 4.E was updated for AUM.") is None
+
+
 def test_toc_lines_are_dropped_from_bodies():
     # Akre: "Item 3" 제목 없이 Item 2 바로 뒤에 목차가 와서 Item 2 본문에 목차 줄이 붙음
     pages = [COVER, "Item 2. Material Changes\nThere have been no material changes.\n2",

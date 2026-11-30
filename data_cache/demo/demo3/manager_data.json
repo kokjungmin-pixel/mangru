@@ -172,11 +172,10 @@
   "item2_declares_no_change": false,
   "has_new_filing": false,
   "notes": [
-   "13F: 쓰지 않음 (주식형이 아님, config has_13f=False)"
+   "13F: 쓰지 않음 (주식형이 아님, config has_13f=False)",
+   "ADV 2A 문구 비교: 생략 (받은 최신 브로셔 2026-03-31 가 직전 점검일 2026-06-30 전에 제출됨 → Item 2 는 이번 점검 대상 아님)"
   ],
-  "unavailable": [
-   "ADV 2A 문구 비교: 확인 불가 (날짜 조건·Item 2 판정·문단 나누기 PM 결정 대기, verified.md 11/21·22)"
-  ],
-  "fetched_at": "2026-11-23T04:39:09+00:00"
+  "unavailable": [],
+  "fetched_at": "2026-11-26T08:27:22+00:00"
  }
 }

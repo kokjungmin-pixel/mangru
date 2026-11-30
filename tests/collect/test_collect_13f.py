@@ -38,13 +38,14 @@ def _web():
     a, b = _row("AAA INC", "000000AA1", 1000, 10), _row("BBB CORP", "000000BB2", 3000, 30)
     _filing(web, "a-24-1", _cover_n(None, 1), _table(a))
     _filing(web, "a-24-2", _cover_n("NEW HOLDINGS", 2), _table(a, b), xml_name="inftable3.xml")  # 원본 재기재 + 1종목
-    _filing(web, "a-24-3", _cover_n(None, 3), _table(a, b))                                       # 표지 3행인데 2행
+    _filing(web, "a-24-3", _cover_n(None, 2), _table(a, b))
     return web
 
 
 def _run(monkeypatch, web, n=2):
     calls = []
     monkeypatch.setattr(form13f, "sec_get", lambda url, kind="json": web.get(url))
+    monkeypatch.setattr(form13f, "sec_get_list", lambda url, check: ((lambda v: (v, True) if v is not None and check(v) else (None, False))(web.get(url))))
     monkeypatch.setattr(form13f, "enrich_cusips", lambda cusips, as_of: (calls.append((tuple(cusips), as_of)) or {
         "000000AA1": {"ticker": "AAA", "issuer_cik": "0000000001", "sic": "3571", "shares_outstanding": 1e6,
                       "shares_outstanding_partial": False, "is_etf": False}}))
@@ -52,7 +53,7 @@ def _run(monkeypatch, web, n=2):
 
 
 def test_picks_latest_quarters_and_builds_quarter_holdings(monkeypatch):
-    (quarters, notes, unavailable), calls = _run(monkeypatch, _web())
+    (quarters, notes, unavailable, listed), calls = _run(monkeypatch, _web())
     assert [q["period"] for q in quarters] == ["2024Q1", "2024Q2"]          # 오래된 → 최신, 13F-NT·10-K 제외
     q1 = quarters[0]
     assert (q1["report_date"], q1["filed_date"], q1["accession"]) == ("2024-03-31", "2024-05-13", "a-24-1")
@@ -65,29 +66,30 @@ def test_picks_latest_quarters_and_builds_quarter_holdings(monkeypatch):
         validate(q, QuarterHoldings)
     assert calls[0] == (("000000AA1", "000000BB2"), "2024-03-31")           # 분기 말일로 종목 식별
     assert any("겹친 1건 제외" in s for s in notes)
-    assert any("a-24-3" in s and "3" in s and "2" in s for s in notes)       # 표지 행 수와 다름
     assert unavailable == []
+    assert listed == {"2024Q1": "2024-05-23", "2024Q2": "2024-08-14"}    # 목록상 분기별 마지막 제출일(정정본 포함)
 
 
 def test_quarter_with_unreachable_filing_is_unavailable(monkeypatch):
     web = _web()
     del web[_folder("a-24-3") + "/index.json"]
-    (quarters, notes, unavailable), _ = _run(monkeypatch, web)
+    (quarters, notes, unavailable, listed), _ = _run(monkeypatch, web)
     assert [q["period"] for q in quarters] == ["2024Q1"]
     assert any("2024Q2" in s for s in unavailable)
+    assert list(listed)[-1] == "2024Q2"                                  # 받지 못해도 목록에는 최신 분기가 있다
 
 
 def test_no_submissions_is_unavailable_and_fewer_quarters_noted(monkeypatch):
-    (quarters, _, unavailable), _ = _run(monkeypatch, {})
+    (quarters, _, unavailable, listed), _ = _run(monkeypatch, {})
     assert quarters == [] and len(unavailable) == 1
-    (quarters, notes, _), _ = _run(monkeypatch, _web(), n=14)
+    (quarters, notes, _, _), _ = _run(monkeypatch, _web(), n=14)
     assert len(quarters) == 2 and any("3개" in s for s in notes)          # 목록엔 3개, 2023Q4 는 응답 없음
 
 
 def test_missing_original_with_only_new_holdings_is_unavailable(monkeypatch):
     web = _web()
     del web[_folder("a-24-1") + "/index.json"]                 # 2024Q1 원본을 못 받음, 정정본만 받음
-    (quarters, _, unavailable), _ = _run(monkeypatch, web)
+    (quarters, _, unavailable, listed), _ = _run(monkeypatch, web)
     assert [q["period"] for q in quarters] == ["2024Q2"]
     assert any("2024Q1" in s and "원본" in s for s in unavailable)
 
@@ -95,7 +97,7 @@ def test_missing_original_with_only_new_holdings_is_unavailable(monkeypatch):
 def test_unreachable_info_table_drops_filing(monkeypatch):
     web = _web()
     del web[_folder("a-24-3") + "/infotable.xml"]               # 표지는 받았는데 정보표를 못 받음
-    (quarters, notes, unavailable), _ = _run(monkeypatch, web)
+    (quarters, notes, unavailable, _), _ = _run(monkeypatch, web)
     assert [q["period"] for q in quarters] == ["2024Q1"]
     assert any("2024Q2" in s for s in unavailable)
     assert any("a-24-3" in s and "정보표" in s for s in notes)
@@ -104,6 +106,48 @@ def test_unreachable_info_table_drops_filing(monkeypatch):
 def test_missing_amendment_makes_quarter_unavailable(monkeypatch):
     web = _web()
     del web[_folder("a-24-2") + "/index.json"]                 # 2024Q1 원본은 받았는데 정정본을 못 받음
-    (quarters, _, unavailable), _ = _run(monkeypatch, web)
+    (quarters, _, unavailable, listed), _ = _run(monkeypatch, web)
     assert [q["period"] for q in quarters] == ["2024Q2"]       # 원본만으로 만들지 않는다
     assert any("2024Q1" in s and "a-24-2" in s for s in unavailable)
+
+
+def test_bad_number_in_info_table_isolates_that_quarter(monkeypatch):
+    # Codex 재검수: 비숫자 금액 한 건이 예외로 수집 전체(ADV 까지)를 멈췄다 → 그 분기만 확인 불가
+    web = _web()
+    _filing(web, "a-24-3", _cover_n(None, 1), _table(_row("AAA INC", "000000AA1", "NaN", 10)))
+    (quarters, notes, unavailable, listed), _ = _run(monkeypatch, web)
+    assert [q["period"] for q in quarters] == ["2024Q1"] and list(listed)[-1] == "2024Q2"
+    assert any("2024Q2" in u for u in unavailable) and any("a-24-3" in n and "NaN" in n for n in notes)
+
+
+# ---------- Codex 3차 검수 (2026-11-25) ----------
+def test_cover_row_count_mismatch_makes_quarter_unavailable(monkeypatch):
+    web = _web()
+    _filing(web, "a-24-3", _cover_n(None, 3), _table(_row("AAA INC", "000000AA1", 1000, 10),
+                                                       _row("BBB CORP", "000000BB2", 3000, 30)))   # 표지 3행, 읽은 2행
+    (quarters, notes, unavailable, _), _ = _run(monkeypatch, web)
+    assert [q["period"] for q in quarters] == ["2024Q1"] and any("2024Q2" in u for u in unavailable)
+    assert any("a-24-3" in n and "표지 3행" in n and "2행" in n for n in notes)
+
+
+def test_blank_amount_makes_quarter_unavailable(monkeypatch):
+    web = _web()
+    _filing(web, "a-24-3", _cover_n(None, 1), _table(_row("AAA INC", "000000AA1", "", 10)))
+    (quarters, notes, unavailable, _), _ = _run(monkeypatch, web)
+    assert [q["period"] for q in quarters] == ["2024Q1"] and any("a-24-3" in n and "비어" in n for n in notes)
+
+
+def test_error_json_list_is_unavailable_not_exception(monkeypatch):
+    web = _web()
+    web[SUB] = {"error": "Too Many Requests"}
+    (quarters, notes, unavailable, listed), _ = _run(monkeypatch, web)
+    assert quarters == [] and listed == {} and any("13F 공시 목록" in u for u in unavailable)
+
+
+def test_stale_list_means_latest_unknown(monkeypatch):
+    web = _web()
+    (quarters, _, unavailable, listed), _ = _run(monkeypatch, web)
+    monkeypatch.setattr(form13f, "sec_get_list", lambda url, check: (web.get(url), False))   # 저장본으로 대체됨
+    quarters, notes, unavailable, listed = form13f.collect_13f(CIK, 2)
+    assert listed is None and [q["period"] for q in quarters] == ["2024Q1", "2024Q2"]
+    assert any("13F 공시 목록" in u and "저장본" in u for u in unavailable)

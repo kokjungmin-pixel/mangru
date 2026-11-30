@@ -54,7 +54,6 @@ if res:
     if s.get("data"):
         st.caption(" · ".join(manager_facts(s)))
     if res["pdf"]:
-        label = "PDF 다운로드" + (" (검증 실패 문장 삭제됨)" if kind == "warning" else "")
-        st.download_button(label, data=res["pdf"], file_name=res["pdf_name"], mime="application/pdf")
+        st.download_button("PDF 다운로드", data=res["pdf"], file_name=res["pdf_name"], mime="application/pdf")
     else:
         st.caption(res["pdf_error"])

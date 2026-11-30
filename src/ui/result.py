@@ -26,32 +26,71 @@ def progress_line(step: str, s: dict) -> str | None:
         return f"토론 완료: 미설명 {fmt_count(d['unexplained_count'], '건')}" if d["held"] else "토론 기준 미달 → 토론 없음"
     if step == "draft":
         return "리포트 초안 작성"
-    if step == "verify":
-        v = s["verify"]
-        return "검증 통과" if v and v["passed"] else "검증 실패 → 근거 없는·틀린 문장 삭제"
+    if step == "verify":   # 결과 표시·다운로드와 같은 기준 (verdict)
+        return verdict(s)[1]
     return None
 
 
+def mismatched(s: dict) -> list[str]:
+    """분석·토론·리포트 중 고른 운용사 것이 아닌 단계 (다른 파트 mock 이 demo1 샘플을 돌려줄 때 생긴다)."""
+    mid = (s.get("plan") or {}).get("manager_id")
+    return [label for label, key in (("분석", "analysis"), ("토론", "debate"), ("리포트", "draft"))
+            if s.get(key) and s[key].get("manager_id") != mid]
+
+
+def foreign_sources(urls: list[str], data: dict) -> list[str]:
+    """고른 운용사의 실제 공시가 아닌 출처 주소. 인정하는 것: 수집한 공시 주소 그대로(ADV 묶음#FilingID, 브로셔)이거나
+    그 폴더 아래(13F 공시 폴더), 그 운용사 CIK 의 EDGAR 폴더, 그 CRD 의 IAPD 페이지."""
+    parts = [data.get(k) for k in ("adv1_new", "adv1_old", "adv2a_new", "adv2a_old")]
+    known = [q["url"] for q in data.get("quarters") or []] + [p["url"] for p in parts if p]
+    prefixes = [k for k in known if k.endswith("/")]
+    if data.get("cik"):
+        prefixes.append(f"https://www.sec.gov/Archives/edgar/data/{int(data['cik'])}/")
+    pages = [f"https://adviserinfo.sec.gov/firm/summary/{data['crd']}"] if data.get("crd") else []
+    if data.get("crd"):
+        prefixes.append(f"https://reports.adviserinfo.sec.gov/reports/ADV/{data['crd']}/")
+    return [u for u in urls if u not in known and u not in pages and not any(u.startswith(p) for p in prefixes)]
+
+
 def verdict(s: dict) -> tuple[str, str]:
-    """결과 상태 → (표시 종류 success/info/warning/error, 문장)."""
+    """결과 상태 → (표시 종류 success/info/warning/error, 문장). 진행 줄·결과·PDF 다운로드가 모두 이 기준을 쓴다.
+    success(= PDF 허용)는 ① 단계마다 고른 운용사 것 ② 출처와 사실 문장 근거가 모두 그 운용사의 실제 공시 ③ 검증 결과가 있고 통과."""
     if s["status"] == "failed":
         return "error", "점검 중단: " + (" / ".join(s["notices"]) or "원인 확인 필요")
     if s["status"] == "early_exit":
         return "info", "직전 점검 이후 새 공시가 없어 점검을 끝냈습니다."
+    no_pdf = " 검증되지 않은 결과라 PDF 를 내려받지 않습니다."
+    wrong = mismatched(s)
+    if wrong:   # 다른 운용사 수치·출처가 '검증 통과'로 보이면 안 된다
+        return "warning", (f"{'·'.join(wrong)} 결과가 고른 운용사({s['plan']['manager_id']})가 아닌 다른 운용사 것입니다"
+                           f"(가짜 샘플).{no_pdf}")
+    draft, data = s.get("draft") or {}, s.get("data") or {}
+    sentences = draft.get("sentences") or []
+    urls = [e["url"] for e in draft.get("sources") or []] + [e["url"] for x in sentences for e in x["evidence"]]
+    bad = list(dict.fromkeys(foreign_sources(urls, data)))
+    if bad:     # 계약 샘플을 조금 바꿔도(경고 한 줄 등) 출처는 가짜 그대로다 → 출처로 가린다
+        return "warning", f"출처 {fmt_count(len(bad), '개')}가 이 운용사의 실제 공시가 아닙니다(예: {bad[0]}).{no_pdf}"
+    unsourced = sum(1 for x in sentences if x["kind"] == "fact" and not x["evidence"])
+    if unsourced:
+        return "warning", f"근거가 없는 사실 문장이 {fmt_count(unsourced, '개')} 있습니다.{no_pdf}"
     v = s.get("verify")
-    if v and not v["passed"]:
-        return "warning", f"검증 실패: 문장 {fmt_count(len(s['removed_sentences']), '개')}를 리포트에서 뺐습니다."
+    if not v:
+        return "warning", f"검증 결과가 없습니다.{no_pdf}"
+    if not v["passed"]:
+        return "warning", (f"검증 실패: 문장 {fmt_count(len(s['removed_sentences']), '개')}를 리포트에서 뺐습니다."
+                           " 검증을 통과하지 못한 리포트라 PDF 를 내려받지 않습니다.")
     return "success", "검증 통과"
 
 
 def pdf_file(s: dict) -> tuple[bytes | None, str, str | None]:
-    """→ (PDF, 파일 이름, 못 만든 이유). 리포트 초안이 없으면(중단·조기 종료) PDF 를 만들지 않는다."""
+    """→ (PDF, 파일 이름, 못 만든 이유). 검증 통과(verdict 가 success)일 때만 PDF 를 만든다."""
     mid = (s.get("plan") or {}).get("manager_id", "unknown")
-    as_of = (s.get("draft") or {}).get("as_of", "")
-    kind = verdict(s)[0]
-    name = f"mangru_{mid}_{as_of}{'_검증실패' if kind == 'warning' else ''}.pdf"
+    name = f"mangru_{mid}_{(s.get('draft') or {}).get('as_of', '')}.pdf"
+    kind, message = verdict(s)
     if s["status"] != "done" or not s.get("draft"):
         return None, name, "리포트가 만들어지지 않아 PDF 가 없습니다."
+    if kind != "success":
+        return None, name, message
     try:
         return render_pdf(s), name, None
     except Exception as e:  # noqa: BLE001 — PDF 실패가 화면 전체를 멈추지 않게

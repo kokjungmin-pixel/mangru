@@ -18727,16 +18727,53 @@
     ]
    }
   ],
-  "text_changes": [],
+  "text_changes": [
+   {
+    "item": "2",
+    "before": "",
+    "after": "This Brochure dated updates and replaces the annual amendment filed on March 30, 2026.\nThe following material changes have been made since our last annual amendment: • Item 4.B was updated for Types of Advisory Services\n•\nItem 4.E was amended to update the Assets Under Management as of\n6/30/2026 •\nItem 5.A was updated for Adviser Compensation •\nItem 13.A was amended to update Periodic Review of Accounts\nWe will provide you with a new Brochure, as required, based on changes or new\ninformation, at no charge.\nOur Brochure may be requested, at any time, by contacting Compliance at (410) 837-3234\nor compliance@browncapital.com.",
+    "material": true,
+    "evidence": [
+     {
+      "source": "Form ADV Part 2A Item 2",
+      "url": "https://files.adviserinfo.sec.gov/IAPD/Content/Common/crd_iapd_Brochure.aspx?BRCHR_VRSN_ID=1051519",
+      "as_of": "2026-07-13",
+      "page": 2,
+      "quote": "This Brochure dated updates and replaces the annual amendment filed on March 30, 2026.\nThe following material changes have been made since our last annual amendment: • Item 4.B was updated for Types o"
+     }
+    ]
+   },
+   {
+    "item": "8",
+    "before": "Our estimate of intrinsic value may be wrong or even if our estimate of intrinsic\nvalue is correct, it may take a long period of time before the price and intrinsic\nvalue converge. Mid and Small Sized Company Risk\n– Investing in the securities of mid and small\nsized companies generally involves greater risk than investing in larger, more\nestablished companies. Although investing in securities of medium and small-sized\ncompanies offers potential above average returns if the companies are successful,\nthe risk exists that the companies will not succeed, and the prices of the companies’\nshares could significantly decline in value. The earnings and prospects of smaller\ncompanies are more volatile than larger companies, and smaller companies may\nexperience higher failure rates than larger companies do. The trading volume of\nsecurities of smaller companies is normally less than that of larger companies and,\ntherefore, may disproportionately affect their market price, tending to make prices\nfall more in response to selling pressure than is the case with larger companies.",
+    "after": "Our estimate of intrinsic value may be wrong or even if our estimate of intrinsic\nvalue is correct, it may take a long period of time before the price and intrinsic\nvalue converge. Small Sized Company Risk\n– Investing in the securities of small sized companies\ngenerally involves greater risk than investing in larger, more established\ncompanies. Although investing in securities of small-sized companies offers\npotential above average returns if the companies are successful, the risk exists that\nthe companies will not succeed, and the prices of the companies’ shares could\nsignificantly decline in value. The earnings and prospects of smaller companies are\nmore volatile than larger companies, and smaller companies may experience\nhigher failure rates than larger companies do. The trading volume of securities of\nsmaller companies is normally less than that of larger companies and, therefore,\nmay disproportionately affect their market price, tending to make prices fall more\nin response to selling pressure than is the case with larger companies.",
+    "material": false,
+    "evidence": [
+     {
+      "source": "Form ADV Part 2A Item 8",
+      "url": "https://files.adviserinfo.sec.gov/IAPD/Content/Common/crd_iapd_Brochure.aspx?BRCHR_VRSN_ID=1051519",
+      "as_of": "2026-07-13",
+      "page": 8,
+      "quote": "Our estimate of intrinsic value may be wrong or even if our estimate of intrinsic\nvalue is correct, it may take a long period of time before the price and intrinsic\nvalue converge. Small Sized Company"
+     },
+     {
+      "source": "Form ADV Part 2A Item 8 (직전본)",
+      "url": "https://reports.adviserinfo.sec.gov/reports/foia/advBrochures/2026/ADV_Brochures_2026_March_1_of_2.zip#105633_428912_1_20260331.pdf",
+      "as_of": "2026-03-31",
+      "page": 9,
+      "quote": "Our estimate of intrinsic value may be wrong or even if our estimate of intrinsic\nvalue is correct, it may take a long period of time before the price and intrinsic\nvalue converge. Mid and Small Sized"
+     }
+    ]
+   }
+  ],
   "item2_declares_no_change": false,
   "has_new_filing": true,
   "notes": [
    "ADV Part 1: 2026-03 제출 2건 중 가장 늦게 낸 것 사용 (FilingID 2089312)",
-   "ADV 2A 직전본: 브로셔 파일 2개 중 가장 늦게 낸 것 사용 (105633_428912_1_20260331.pdf)"
+   "ADV 2A 직전본: 브로셔 파일 2개 중 가장 늦게 낸 것 사용 (105633_428912_1_20260331.pdf)",
+   "13F 비교표: 2026Q2 → 2026Q3 (공시 전체 기준 비중)"
   ],
-  "unavailable": [
-   "ADV 2A 문구 비교: 확인 불가 (날짜 조건·Item 2 판정·문단 나누기 PM 결정 대기, verified.md 11/21·22)"
-  ],
-  "fetched_at": "2026-11-23T04:38:26+00:00"
+  "unavailable": [],
+  "fetched_at": "2026-11-26T08:26:22+00:00"
  }
 }

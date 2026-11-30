@@ -121,24 +121,48 @@ def _save(path: Path, body: bytes, url: str) -> None:
         log.warning("원본 저장 실패(%s): %s", type(e).__name__, url)
 
 
-def sec_get(url: str, kind: Literal["json", "bytes"] = "json", refresh: bool = False) -> dict | bytes | None:
-    """SEC 주소 하나를 받아 JSON(dict) 또는 원본 bytes로 돌려준다. 404·끝내 실패하면 None.
-    refresh=True: 바뀌는 목록(IAPD 제출 목록 등)용. 저장본이 있어도 먼저 새로 받고, 못 받으면 저장본을 쓴다(A4-5)."""
-    path = _cache_path(url)
-    if path.exists() and not refresh:
-        return _decode(path.read_bytes(), kind, url)
-
+def _fresh(url: str, kind: str, check=None):
+    """새로 받아 해석·모양 검사를 통과한 값만 저장하고 돌려준다. 아니면 None (점검 화면 HTML·오류 JSON 이 저장본을 덮어쓰지 않게)."""
     user_agent = _user_agent()
     if user_agent is None:
         log.warning("SEC_CONTACT_EMAIL 이 .env 에 없어 SEC 요청을 보내지 않음: %s", url)
-    resp = _fetch(url, user_agent) if user_agent else None
-    if resp is None:
-        if refresh and path.exists():
-            log.warning("새로 받지 못해 저장본 사용: %s", url)
-            return _decode(path.read_bytes(), kind, url)
         return None
-    _save(path, resp.content, url)
-    return _decode(resp.content, kind, url)
+    resp = _fetch(url, user_agent)
+    value = _decode(resp.content, kind, url) if resp is not None else None
+    if value is None or (check is not None and not check(value)):
+        if value is not None:
+            log.warning("SEC 응답 모양이 예상과 다름(저장하지 않음): %s", url)
+        return None
+    _save(_cache_path(url), resp.content, url)
+    return value
+
+
+def sec_get(url: str, kind: Literal["json", "bytes"] = "json", refresh: bool = False) -> dict | bytes | None:
+    """SEC 주소 하나를 받아 JSON(dict) 또는 원본 bytes로 돌려준다. 404·끝내 실패하면 None. 저장본이 있으면 그것을 쓴다.
+    refresh=True: 먼저 새로 받고 못 받으면 저장본 (Data 13F 데이터셋 안내 페이지 등 HTML). 모양 검사가 필요한 JSON 목록은 sec_get_list."""
+    path = _cache_path(url)
+    if path.exists() and not refresh:
+        return _decode(path.read_bytes(), kind, url)
+    value = _fresh(url, kind)
+    if value is None and path.exists():
+        return _decode(path.read_bytes(), kind, url)
+    return value
+
+
+def sec_get_list(url: str, check) -> tuple[dict | None, bool]:
+    """바뀌는 목록(13F 제출 목록, IAPD 회사 정보)용 → (값, 새로 받았는가).
+    저장본이 있어도 먼저 새로 받고, check(값)을 통과한 응답만 저장한다. 못 받거나 모양이 틀리면 저장본을 쓰되
+    False 를 돌려준다 — 부르는 쪽은 '최신인지 모름'(새 공시 여부 확인 불가)으로 다뤄야 한다 (A4-5 "3회 시도 후 캐시")."""
+    value = _fresh(url, "json", check)
+    if value is not None:
+        return value, True
+    path = _cache_path(url)
+    if path.exists():
+        cached = _decode(path.read_bytes(), "json", url)
+        if cached is not None and check(cached):
+            log.warning("새로 받지 못해 저장본 사용: %s", url)
+            return cached, False
+    return None, False
 
 
 def sec_get_range(url: str, start: int, end: int) -> bytes | None:

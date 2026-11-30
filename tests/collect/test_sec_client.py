@@ -235,22 +235,45 @@ def test_range_body_cut_midway_is_retried(env, monkeypatch):
     assert len(calls) == 2
 
 
-def test_refresh_fetches_again_and_overwrites_cache(env):
+def test_list_fetches_again_and_saves_only_checked_responses(env):
     _, use = env
-    s = use([FakeResp(200, b'{"v": 1}'), FakeResp(200, b'{"v": 2}')])
-    url = "https://api.adviserinfo.sec.gov/search/firm/1"
-    assert sec_client.sec_get(url) == {"v": 1}
-    assert sec_client.sec_get(url) == {"v": 1} and len(s.calls) == 1      # 평소엔 저장본
-    assert sec_client.sec_get(url, refresh=True) == {"v": 2} and len(s.calls) == 2
-    assert sec_client.sec_get(url) == {"v": 2}                               # 새 응답으로 바뀜
+    s = use([FakeResp(200, b'{"v": 1}'), FakeResp(200, b'{"v": 2}'), FakeResp(200, b'{"error": "Too Many Requests"}')])
+    url = "https://data.sec.gov/submissions/CIK1.json"
+    ok = lambda d: "v" in d
+    assert sec_client.sec_get_list(url, ok) == ({"v": 1}, True)
+    assert sec_client.sec_get_list(url, ok) == ({"v": 2}, True) and len(s.calls) == 2   # 저장본이 있어도 새로 받는다
+    # Codex 3차: 오류 JSON 은 모양 검사에서 걸러 저장본을 덮어쓰지 않고, '새로 받지 못함'(False)으로 알린다
+    assert sec_client.sec_get_list(url, ok) == ({"v": 2}, False)
+    assert sec_client._cache_path(url).read_bytes() == b'{"v": 2}'
 
 
-def test_refresh_failure_falls_back_to_cache(env, monkeypatch):
+def test_list_failure_falls_back_to_cache_and_says_so(env, monkeypatch):
     _, use = env
-    use([FakeResp(200, b'{"v": 1}'), FakeResp(404)])
+    use([FakeResp(200, b'{"v": 1}'), FakeResp(404), FakeResp(200, b"<html>maintenance</html>")])
     url = "https://api.adviserinfo.sec.gov/search/firm/2"
-    sec_client.sec_get(url)
-    assert sec_client.sec_get(url, refresh=True) == {"v": 1}
-    monkeypatch.setattr(sec_client, "_user_agent", lambda: None)           # 이메일이 없어도 저장본은 쓴다
-    assert sec_client.sec_get(url, refresh=True) == {"v": 1}
-    assert sec_client.sec_get("https://api.adviserinfo.sec.gov/none", refresh=True) is None
+    ok = lambda d: "v" in d
+    sec_client.sec_get_list(url, ok)
+    assert sec_client.sec_get_list(url, ok) == ({"v": 1}, False)        # 404 → 저장본, 최신 아님
+    assert sec_client.sec_get_list(url, ok) == ({"v": 1}, False)        # HTML → 저장본, 최신 아님
+    monkeypatch.setattr(sec_client, "_user_agent", lambda: None)
+    assert sec_client.sec_get_list(url, ok) == ({"v": 1}, False)
+    assert sec_client.sec_get_list("https://api.adviserinfo.sec.gov/none", ok) == (None, False)
+
+
+def test_non_json_first_response_is_not_cached(env):
+    _, use = env
+    s = use([FakeResp(200, b"<html>x</html>"), FakeResp(200, b'{"v": 2}')])
+    url = "https://data.sec.gov/submissions/CIK2.json"
+    assert sec_client.sec_get(url) is None and not sec_client._cache_path(url).exists()
+    assert sec_client.sec_get(url) == {"v": 2} and len(s.calls) == 2     # 다음에 다시 받는다
+
+
+def test_refresh_fetches_again_and_falls_back_to_cache(env):
+    # Data scripts/analysis_load_13f.py 는 13F 데이터셋 안내 페이지(HTML)를 refresh=True 로 받는다 (리뷰 11/25)
+    _, use = env
+    s = use([FakeResp(200, b"<html>v1</html>"), FakeResp(200, b"<html>v2</html>"), FakeResp(404)])
+    url = "https://www.sec.gov/dera/data/form-13f"
+    assert sec_client.sec_get(url, "bytes", refresh=True) == b"<html>v1</html>"
+    assert sec_client.sec_get(url, "bytes", refresh=True) == b"<html>v2</html>" and len(s.calls) == 2
+    assert sec_client.sec_get(url, "bytes", refresh=True) == b"<html>v2</html>"   # 못 받으면 저장본
+    assert sec_client.sec_get(url, "bytes") == b"<html>v2</html>" and len(s.calls) == 3   # refresh 없으면 저장본만

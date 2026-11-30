@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 
 import pdfplumber
 
-from src.collect.sec_client import sec_get, sec_zip
+from src.collect.sec_client import sec_get, sec_get_list, sec_zip
 
 # 제목 줄: "Item 8. Methods ...", "Item 2 – Material Changes". 번호 뒤 구분자 다음에 공백 + 대문자로 시작하는 제목이 와야 한다.
 # 그래서 본문 속 "Item 4.E was amended"(Brown) 같은 줄은 제목이 아니다. 대소문자 무시는 쓰지 않는다("Item 8 of Form ADV").
@@ -90,18 +90,35 @@ def split_items(pages: list[str]) -> tuple[dict[str, str], dict[str, int]]:
 _NO_CHANGE = re.compile(
     r"no\s+material\s+changes?|not\s+been\s+any\s+material\s+changes?|has\s+not\s+been\s+materially\s+(?:amended|changed)",
     re.IGNORECASE)
+# Item 번호나 글머리표로 바뀐 곳을 나열 (Brown·Warburg). \uf0b7 = Symbol 글꼴 글머리표 (compare._BULLETS 와 같게)
+_LISTED = re.compile("\\bItem\\s+\\d|[•\uf0b7]")
+_ROUTINE = re.compile(r"routine\s+updates?|clarifying\s+changes?", re.IGNORECASE)   # Akre
+_FILED = re.compile(r"\b(?:filed|dated)\b", re.IGNORECASE)   # '지난 제출일' 안내 문장
+# routine 문구를 뺀 나머지에 이런 낱말이 있으면 내용 변경 문장이다 ("routine updates and added a new strategy")
+# 'including' 은 넣지 않고 'updated' 는 브로셔 자체를 고친 경우("updated the brochure")를 빼고 넣는다:
+# "routine updates, including clarifying changes" 는 일상 수정, "updated our fee schedule" 은 내용 변경 (리뷰 11/25)
+_CHANGE_WORD = re.compile(r"\b(?:add(?:ed|s)?|expand(?:ed|s)?|chang(?:ed|es)|amended|revised|"
+                          r"incorporat\w*|remov(?:ed|es)|replac(?:ed|es)|modifi\w*|new|now|"
+                          r"updated(?!\s+(?:the|this)\s+brochure))\b", re.IGNORECASE)
+
+
+def _routine_only(item2: str) -> bool:
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", " ".join(item2.split())) if s]
+    return any(_ROUTINE.search(s) for s in sentences) and all(
+        (_ROUTINE.search(s) or _FILED.search(s)) and not _CHANGE_WORD.search(_ROUTINE.sub(" ", s)) for s in sentences)
 
 
 def item2_declares_no_change(item2: str | None) -> bool | None:
-    """True = '중요 변경 없음' / False = 변경을 적음 / None = 판단 불가(확인 불가로 기록). 규칙은 B3 그대로."""
+    """True = '중요 변경 없음' / False = 변경을 적음 / None = 판단 불가(확인 불가로 기록). PM 11/25 승인 규칙:
+    True 는 '변경 없음' 문장, 또는 routine·clarifying 수정'만' 밝힌 경우(모든 문장이 그 문구이거나 지난 제출일 안내).
+    False 는 Item 번호·글머리표로 바뀐 곳을 나열했거나 다른 내용 문장이 있는 경우.
+    '변경 없음'이라면서 Item 을 나열하거나 600자 이상이면 규칙으로 가를 수 없어 None."""
     if not item2:
         return None
-    hit = bool(_NO_CHANGE.search(item2))
-    if hit and len(item2) < 600:
-        return True
-    if not hit:
-        return False
-    return None
+    listed = bool(_LISTED.search(item2))
+    if _NO_CHANGE.search(item2):
+        return None if listed or len(item2) >= 600 else True
+    return not listed and _routine_only(item2)
 
 
 # ---- 브로셔 받기 → AdvPart2A ----
@@ -191,39 +208,52 @@ def parse_brochure(pdf: bytes, filed_date: str, url: str) -> tuple[dict | None, 
             "items": {n: items[n] for n in kept}, "pages": {n: starts[n] for n in kept}}, unavailable
 
 
-def _iacontent(crd: str, refresh: bool = False) -> dict | None:
-    """IAPD 회사 상세 API 의 iacontent(JSON 문자열)를 푼 것. 못 받으면 None."""
-    d = sec_get(IAPD_FIRM_URL.format(crd=crd), refresh=refresh)
+IAPD_STALE = "IAPD 목록을 새로 받지 못해 저장본 사용"
+
+
+def _ia(d) -> dict:
+    return json.loads(d["hits"]["hits"][0]["_source"]["iacontent"])
+
+
+def _ia_ok(d) -> bool:
     try:
-        return json.loads(d["hits"]["hits"][0]["_source"]["iacontent"])
+        return isinstance(_ia(d), dict)
     except (TypeError, KeyError, IndexError, ValueError):
-        return None
+        return False
 
 
-def latest_brochure(crd: str) -> tuple[dict | None, list[str]]:
-    """IAPD 회사 상세 API 에서 가장 늦게 낸 브로셔 → ({"filed_date", "url"}, notes). 없으면 None."""
-    ia = _iacontent(crd, refresh=True)   # 브로셔 목록도 바뀌므로 새로 받는다(못 받으면 저장본)
+def _iacontent(crd: str) -> tuple[dict | None, bool]:
+    """IAPD 회사 상세 API 의 iacontent(JSON 문자열)를 푼 것 → (내용, 새로 받았는가). 제출 목록이 바뀌므로 매번 새로 받는다."""
+    d, fresh = sec_get_list(IAPD_FIRM_URL.format(crd=crd), _ia_ok)
+    return (_ia(d) if d else None), fresh
+
+
+def latest_brochure(crd: str) -> tuple[dict | None, list[str], bool]:
+    """IAPD 회사 상세 API 에서 가장 늦게 낸 브로셔 → ({"filed_date", "url"}, notes, IAPD 를 새로 받았는가). 없으면 None."""
+    ia, fresh = _iacontent(crd)
     try:
         details = [(_mdy(b["dateSubmitted"]), b["brochureVersionID"]) for b in ia["brochures"]["brochuredetails"]]
     except (TypeError, KeyError, IndexError, ValueError, AttributeError):
-        return None, []
+        return None, [], fresh
     if not details:
-        return None, []
+        return None, [], fresh
     filed, vid = max(details)
     notes = [f"ADV 2A 최신본: IAPD 브로셔 {len(details)}개 중 가장 늦게 낸 것 사용 (버전 {vid})"] if len(details) > 1 else []
-    return {"filed_date": filed, "url": BROCHURE_URL.format(vid=vid)}, notes
+    return {"filed_date": filed, "url": BROCHURE_URL.format(vid=vid)}, notes, fresh
 
 
 def collect_adv2a(crd: str, last_check_date: str | None) -> tuple[dict | None, dict | None, list[str], list[str]]:
     """CRD → (최신본 AdvPart2A, 직전본 AdvPart2A, notes, unavailable). 예외 없이 끝까지 간다.
     직전본 = last_check_date 당일 또는 그 전에 낸 마지막 브로셔(없으면 최신본 바로 전 브로셔)."""
-    meta, notes = latest_brochure(crd)
+    meta, notes, fresh = latest_brochure(crd)
     if meta is None:
         return None, None, notes, ["ADV 2A 최신본: 확인 불가 (IAPD 브로셔 목록을 받지 못했거나 비어 있음)"]
     pdf = sec_get(meta["url"], kind="bytes")
     if not pdf:
         return None, None, notes, [f"ADV 2A 최신본: 확인 불가 (브로셔를 받지 못함: {meta['url']})"]
     new, unavailable = parse_brochure(pdf, meta["filed_date"], meta["url"])
+    if not fresh:   # 오래된 목록이면 더 늦게 낸 브로셔가 있을 수 있다 → collect_live 가 새 공시 여부를 확인 불가로
+        unavailable.append(f"ADV 2A 최신본: 확인 불가 ({IAPD_STALE} → 더 늦게 낸 브로셔가 있을 수 있음)")
     if new is None:   # 최신본이 없으면 비교할 수 없으니 직전본은 찾지 않는다
         return None, None, notes, unavailable
     as_of = last_check_date or (date.fromisoformat(meta["filed_date"]) - timedelta(days=1)).isoformat()
@@ -444,8 +474,11 @@ def collect_adv1(crd: str, last_check_date: str | None) -> tuple[dict | None, di
     직전본 = last_check_date 당일 또는 그 전의 마지막 제출분. 직전 점검일이 없으면 최신본 바로 전 제출분(같은 날 먼저 낸 것 포함).
     최신본을 못 읽어도 직전본은 따로 찾는다."""
     notes, unavailable = [], []
-    try:   # 제출 목록은 바뀌므로 저장본이 있어도 새로 받는다(못 받으면 저장본)
-        since = _mdy((_iacontent(crd, refresh=True) or {})["basicInformation"]["advFilingDate"])
+    ia, fresh = _iacontent(crd)
+    if ia and not fresh:   # Part 1 은 IAPD 제출일 달부터 월별 자료를 앞으로 훑으므로 더 늦은 제출분도 잡힌다
+        notes.append(f"ADV Part 1: {IAPD_STALE} (월별 자료를 앞으로 훑어 더 늦은 제출분을 찾음)")
+    try:
+        since = _mdy((ia or {})["basicInformation"]["advFilingDate"])
     except (TypeError, KeyError, ValueError, AttributeError):
         since = None
         unavailable.append("ADV Part 1 최신본: 확인 불가 (IAPD 에서 마지막 ADV 제출일을 받지 못함)")
