@@ -63,14 +63,37 @@ def foreign_sources(urls: list[str], data: dict) -> list[str]:
 
 
 def missing_core(s: dict) -> list[str]:
-    """점검에 꼭 필요한데 받지 못한 공시 (Codex 12/01: 수집이 모두 실패해도 '특이 변화 없음 → 유지' PDF 가 나왔다).
-    13F 운용사의 최신 분기 비교(비교표를 못 만들면 수집이 분기를 분석에 넘기지 않는다), ADV Part 1·2A 최신본."""
+    """점검에 꼭 필요한데 받지 못한 공시·비교 (Codex 12/01: 수집이 모두 실패해도 '특이 변화 없음 → 유지' PDF 가 나왔다).
+    최신본만이 아니라 신·구본 비교에 필요한 직전본도 본다 (12/01 재검수: Brown 직전 ADV Part 1 만 빠져도 임원 교체를
+    비교하지 못한 채 같은 PDF 가 나왔다). 13F 최신 분기 비교(못 만들면 수집이 분기를 분석에 넘기지 않는다),
+    ADV Part 1 최신본·직전본의 임원 명단(임원·소유주 비교), ADV 2A 최신본과 — 이번 점검 대상 브로셔면 — 직전본 Item 8."""
     d = s.get("data")
     if not d:
         return []
     out = ["13F 최신 분기 비교"] if (s.get("plan") or {}).get("has_13f") and not d.get("holding_changes") else []
-    return out + [label for key, label in (("adv1_new", "ADV Part 1 최신본"), ("adv2a_new", "ADV 2A 최신본"))
-                  if not d.get(key)]
+    new1, old1 = d.get("adv1_new"), d.get("adv1_old")
+    if not new1:
+        out.append("ADV Part 1 최신본")
+    else:
+        if not new1.get("people"):
+            out.append("ADV Part 1 최신본 임원 명단")
+        if not old1 or not old1.get("people"):   # 직전본이 없으면 수집은 취임 연월로 '새 임원'만 찾는다(제외·직함 변경 못 봄)
+            out.append("ADV Part 1 직전본 임원 명단(임원 교체 비교)")
+    new2, old2 = d.get("adv2a_new"), d.get("adv2a_old")
+    if not new2:
+        out.append("ADV 2A 최신본")
+    elif _brochure_in_scope(s, new2):
+        if not old2:
+            out.append("ADV 2A 직전본(문구 비교)")
+        elif "8" not in (new2.get("items") or {}) or "8" not in (old2.get("items") or {}):
+            out.append("ADV 2A Item 8(문구 비교)")
+    return out
+
+
+def _brochure_in_scope(s: dict, new2: dict) -> bool:
+    """이번 점검 대상 브로셔인가: 직전 점검일 뒤에 낸 것 (수집 compare_text 와 같은 규칙, PM 11/25)."""
+    since = last_check_date(s)
+    return not since or new2["filed_date"] > since
 
 
 def debate_failed(s: dict) -> str | None:

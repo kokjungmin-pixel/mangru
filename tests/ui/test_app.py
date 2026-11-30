@@ -434,6 +434,43 @@ def test_missing_core_filings_are_not_reported_as_no_change(monkeypatch):
     assert not any(v.startswith("### 권고") and "유지" in v for v in shown)
 
 
+def test_missing_prior_adv1_is_a_missing_comparison(monkeypatch):
+    # 12/01 재검수: Brown 직전 ADV Part 1 만 빠져도 임원 교체(GARRISON 추가·BURKS 제외)를 비교하지 못한 채
+    # '특이 변화 없음 → 유지' PDF 가 나왔다 → 신·구본 비교에 필요한 직전본도 핵심 공시로 본다
+    from src.collect.compare import compare_people
+    real = G.collect
+
+    def no_prior_adv1(plan, demo):
+        d = copy.deepcopy(real(plan, demo))
+        rows, unavailable = compare_people(d["adv1_new"], None, DEMO_MANAGERS[plan["manager_id"]]["last_check_date"])
+        d.update(adv1_old=None, person_changes=rows, unavailable=d["unavailable"] + unavailable)   # 수집기 그대로
+        return d
+    monkeypatch.setattr(G, "collect", no_prior_adv1)
+    at = _run(NAMES["demo2"])
+    res = at.session_state["result"]
+    assert any("직전본" in w.value and "임원" in w.value for w in at.warning) and not at.success and res["pdf"] is None
+    shown = [m.value for m in at.markdown]
+    assert not any(v.startswith("특이 변화 없음") for v in shown) and any("판단 보류" in v for v in shown)
+
+
+def test_prior_brochure_is_needed_only_for_a_brochure_in_scope():
+    from src.collect import load_demo
+    from src.ui.result import missing_core
+    brown = load_demo("demo2")                     # 2026-07-13 브로셔 > 직전 점검일 06-30 → 이번 점검 대상
+    s = _state(plan={"manager_id": "demo2", "manager_name": "Brown", "has_13f": True}, data=brown)
+    assert missing_core(s) == []
+    assert any("ADV 2A 직전본" in m for m in missing_core({**s, "data": {**brown, "adv2a_old": None}}))
+    no8 = copy.deepcopy(brown)
+    no8["adv2a_old"]["items"].pop("8")
+    assert any("Item 8" in m for m in missing_core({**s, "data": no8}))
+    unread = copy.deepcopy(brown)
+    unread["adv1_old"]["people"] = []              # 직전본 명단을 못 읽음 → 임원 비교 불가
+    assert any("ADV Part 1 직전본" in m for m in missing_core({**s, "data": unread}))
+    akre = load_demo("demo1")                      # 2026-03-31 브로셔 ≤ 06-30 → 대상 아님: 직전 브로셔가 없어도 된다
+    a = _state(plan={"manager_id": "demo1", "manager_name": "Akre", "has_13f": True}, data={**akre, "adv2a_old": None})
+    assert missing_core(a) == []
+
+
 def test_pdf_lists_removed_sentence_count_not_text(monkeypatch):
     # PDF 하단에 검증에서 지운 문장 원문이 다시 실렸다(PM render_pdf, xfail) → 화면이 만드는 PDF 에는 건수만 넘긴다
     _own_results(monkeypatch)
