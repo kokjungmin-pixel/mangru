@@ -113,9 +113,40 @@ def test_item2_reference_alone_is_not_a_listing():
                                     "See Item 4 for a description of our services.") is True
     assert item2_declares_no_change("Since our last annual update filed on March 28, 2025, we have made routine updates "
                                     "and clarifying changes, as summarized in this Item 2.") is True
-    # PM 11/25 규칙은 그대로: routine 문구도 제출일 안내도 아닌 문장이 있으면 True 가 아니다(소개 문장 포함)
+    # 이 절 소개 문장은 제출일 안내처럼 틀 문장이다 (Codex 12/01: 소개만 있어도 '변경 있음'이 됐다)
     assert item2_declares_no_change("This Item 2 discusses material changes since our last annual update. "
-                                    "We have made routine updates and clarifying changes to the brochure.") is False
+                                    "We have made routine updates and clarifying changes to the brochure.") is True
+
+
+def test_item2_guide_only_or_unclear_is_unknown():
+    # Codex 12/01: 안내 문구만 있으면 '변경 있음'(False)으로 판정됐다 → 판단 불가(None)
+    assert item2_declares_no_change("This Item 2 discusses only specific material changes that have been made to the "
+                                    "brochure since our last annual update.") is None
+    assert item2_declares_no_change("In this Item, we are required to discuss any material changes made to the brochure. "
+                                    "We will provide you with a new brochure, as required, based on changes or new "
+                                    "information, at no charge.") is None
+    assert item2_declares_no_change("Please read this brochure carefully.") is None          # 변경 낱말 없는 다른 문장
+
+
+def test_item2_no_change_declaration_scope():
+    # Codex 12/01: '수수료는 변경 없음' + '전략 폐지' 가 '변경 없음'(True)으로 판정됐다
+    assert item2_declares_no_change("There have been no material changes to our fee schedule since our last annual "
+                                    "update. We have discontinued our Small Cap Growth strategy.") is False
+    assert item2_declares_no_change("There have been no material changes to our fee schedule.") is None   # 일부만
+    assert item2_declares_no_change("Our fee schedule has not been materially changed.") is None
+    # 브로셔 전체의 '변경 없음' + 다른 변경 문장 → 규칙으로 가를 수 없음
+    assert item2_declares_no_change("There have been no material changes since our last annual update. "
+                                    "We have discontinued our Small Cap Growth strategy.") is None
+    # 브로셔 전체 범위는 그대로 True
+    assert item2_declares_no_change("There have been no material changes to this brochure since our last annual "
+                                    "update.") is True
+    assert item2_declares_no_change("This brochure has not been materially amended since our last annual update. "
+                                    "Our brochure may be requested by contacting us at (410) 555-0100.") is True
+    # 변경 낱말을 넓혔다: 사람·전략 변화
+    assert item2_declares_no_change("Since our last annual update, Jane Doe became our Chief Compliance Officer.") is False
+    # 제출일 안내의 '이전 브로셔를 대신한다'는 내용 변경이 아니다
+    assert item2_declares_no_change("This Brochure dated March 31, 2026 updates and replaces the annual amendment filed "
+                                    "on March 28, 2025. We made routine updates and clarifying changes.") is True
 
 
 def test_toc_lines_are_dropped_from_bodies():

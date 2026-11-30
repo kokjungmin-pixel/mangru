@@ -102,7 +102,29 @@ _FILED = re.compile(r"\b(?:filed|dated)\b", re.IGNORECASE)   # '지난 제출일
 # "routine updates, including clarifying changes" 는 일상 수정, "updated our fee schedule" 은 내용 변경 (리뷰 11/25)
 _CHANGE_WORD = re.compile(r"\b(?:add(?:ed|s)?|expand(?:ed|s)?|chang(?:ed|es)|amended|revised|"
                           r"incorporat\w*|remov(?:ed|es)|replac(?:ed|es)|modifi\w*|new|now|"
-                          r"updated(?!\s+(?:the|this)\s+brochure))\b", re.IGNORECASE)
+                          r"updated(?!\s+(?:the|this)\s+brochure)|"
+                          # 12/01 Codex: 전략·사람 변화 낱말 ("discontinued our strategy", "became our CCO")
+                          r"discontinu(?:ed|es|ing)|terminat(?:ed|es|ing)|eliminat(?:ed|es|ing)|launch(?:ed|es|ing)?|"
+                          r"clos(?:ed|ing)|became|appoint(?:ed|ment)|hired|joined|depart(?:ed|ure)|retire[ds]?|"
+                          r"resign(?:ed|ation)|promot(?:ed|ion)|acquir(?:ed|es)|merg(?:ed|er)|"
+                          r"reduc(?:ed|es)|increas(?:ed|es)|decreas(?:ed|es)|no\s+longer)\b", re.IGNORECASE)
+_QUOTES = re.compile("[\"'‘’“”]")
+# 틀 문장 ① 이 절 소개: "This Item 2 discusses …", "In this Item, we are required to discuss …"
+_GUIDE = re.compile(r"^(?:in\s+)?this\s+(?:item(?:\s+\d+)?|section|summary)\b", re.IGNORECASE)
+_GUIDE_GENERIC = re.compile(r"(?:material\s+)?changes?(?:\s+that)?(?:\s+(?:have|has)\s+been|\s+were|\s+are|\s+will\s+be)?"
+                            r"(?:\s+(?:made|incorporated))?", re.IGNORECASE)
+# 틀 문장 ② 브로셔 전달·요청 안내: Brown "We will provide you with a new Brochure … based on changes or new information"
+_DELIVERY = re.compile(r"\b(?:provide|deliver|send|furnish|request(?:ed)?|obtain(?:ed)?)\b[^.]*\b(?:brochure|copy)\b|"
+                       r"\b(?:brochure|copy)\b[^.]*\b(?:provided|delivered|sent|furnished|requested|obtained)\b|"
+                       r"\bby\s+contacting\b|\bplease\s+contact\b|\bcontact\s+us\b", re.IGNORECASE)
+# 틀 문장 ③ 지난 제출일 안내의 '이전 브로셔를 대신한다'는 내용 변경이 아니다 (Brown "… updates and replaces the annual amendment filed on …")
+_REPLACES_PRIOR = re.compile(r"\b(?:updates\s+and\s+)?(?:replac(?:es|ed)|supersed(?:es|ed)|amend(?:s|ed))\s+(?:the|our|its|this)\s+"
+                             r"(?:annual\s+(?:amendment|update)|brochure|prior|previous|last|most\s+recent)", re.IGNORECASE)
+# '변경 없음' 선언의 범위: 브로셔 전체(this brochure·this Item·Form ADV)면 전체, "to our fee schedule" 처럼 일부면 일부
+_WHOLE_OBJ = re.compile(r"(?:this|the|our|its)\s+(?:firm\s+|disclosure\s+)?(?:brochure|form\s+adv|adv|part\s+2a?|"
+                        r"document|item(?:\s+\d+)?|disclosures?)\b", re.IGNORECASE)
+_SCOPE_TAIL = re.compile(r"\s*(?:(?:have|has)\s+been\s+|were\s+)?(?:made\s+)?(?:to|in|regarding|concerning|affecting|"
+                         r"with\s+respect\s+to)\s+", re.IGNORECASE)
 
 
 def _sentences(text: str) -> list[str]:
@@ -121,23 +143,54 @@ def _lists_items(item2: str) -> bool:
     return any(_CHANGE_WORD.search(s) for s in _sentences(item2) if any(n != "2" for n in _ITEM_REF.findall(s)))
 
 
-def _routine_only(item2: str) -> bool:
-    sentences = _sentences(item2)
-    return any(_ROUTINE.search(s) for s in sentences) and all(
-        (_ROUTINE.search(s) or _FILED.search(s)) and not _CHANGE_WORD.search(_ROUTINE.sub(" ", s)) for s in sentences)
+def _boilerplate(s: str) -> bool:
+    """내용이 아닌 틀 문장: 이 절 소개, 브로셔 전달·요청 안내, 지난 제출일 안내(변경 낱말이 없을 때)."""
+    t = _QUOTES.sub("", s)
+    if _GUIDE.search(t):
+        return not _CHANGE_WORD.search(_GUIDE_GENERIC.sub(" ", t))
+    if _DELIVERY.search(t):
+        return True
+    if _FILED.search(t):
+        return not _CHANGE_WORD.search(_ROUTINE.sub(" ", _REPLACES_PRIOR.sub(" ", t)))
+    return False
+
+
+def _no_change_scope(s: str) -> str | None:
+    """'변경 없음' 선언이면 범위('whole' 브로셔 전체 / 'part' 일부), 아니면 None."""
+    t = _QUOTES.sub("", s)
+    m = _NO_CHANGE.search(t)
+    if not m:
+        return None
+    if m.group(0).lower().startswith("has"):         # "<주어> has not been materially amended"
+        head = t[:m.start()]
+        return "whole" if not head.strip() or _WHOLE_OBJ.search(head) else "part"
+    tail = _SCOPE_TAIL.match(t, m.end())               # "no material changes (made) to <대상>"
+    return "whole" if not tail or _WHOLE_OBJ.match(t, tail.end()) else "part"
 
 
 def item2_declares_no_change(item2: str | None) -> bool | None:
-    """True = '중요 변경 없음' / False = 변경을 적음 / None = 판단 불가(확인 불가로 기록). PM 11/25 승인 규칙:
-    True 는 '변경 없음' 문장, 또는 routine·clarifying 수정'만' 밝힌 경우(모든 문장이 그 문구이거나 지난 제출일 안내).
-    False 는 Item 번호·글머리표로 바뀐 곳을 나열했거나 다른 내용 문장이 있는 경우.
-    '변경 없음'이라면서 Item 을 나열하거나 600자 이상이면 규칙으로 가를 수 없어 None."""
+    """True = '중요 변경 없음' / False = 변경을 적음 / None = 판단 불가(확인 불가로 기록).
+    PM 11/25 승인 규칙 + Codex 12/01 보완(문장마다 선언의 범위와 틀 문장을 가린다):
+    - True: 브로셔 전체의 '변경 없음' 선언, 또는 routine·clarifying 수정'만' 밝힘(나머지는 틀 문장)
+    - False: Item 번호·글머리표로 나열했거나 변경 낱말이 있는 문장(틀 문장 제외)이 있음
+    - None: 전체 '변경 없음'인데 나열·변경 문장이 있거나 600자 이상 / 일부(수수료 등)만 '변경 없음' /
+      틀 문장뿐이거나 변경 낱말 없는 다른 문장만 있어 판단할 수 없음"""
     if not item2:
         return None
+    sentences = _sentences(item2)
+    scopes = [_no_change_scope(s) for s in sentences]
+    rest = [s for s, sc in zip(sentences, scopes) if sc is None]
+    changed = [s for s in rest if not _boilerplate(s) and _CHANGE_WORD.search(_ROUTINE.sub(" ", s))]
     listed = _lists_items(item2)
-    if _NO_CHANGE.search(item2):
-        return None if listed or len(item2) >= 600 else True
-    return not listed and _routine_only(item2)
+    if "whole" in scopes:
+        return None if listed or changed or len(item2) >= 600 else True
+    if listed or changed:
+        return False
+    if "part" in scopes:
+        return None
+    if any(_ROUTINE.search(s) for s in rest) and all(_ROUTINE.search(s) or _boilerplate(s) for s in rest):
+        return True
+    return None
 
 
 # ---- 브로셔 받기 → AdvPart2A ----
