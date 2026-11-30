@@ -186,6 +186,29 @@ def test_holdings_compared_quarters_are_recorded(fake, monkeypatch):
     assert len(data["holding_changes"]) == 1 and "13F 비교표: 2026Q2 → 2026Q3 (공시 전체 기준 비중)" in data["notes"]
 
 
+def test_stale_13f_quarters_are_not_passed_to_analysis(fake, monkeypatch):
+    # Codex 12/01: 최신 2026Q3 를 못 받으면 비교표는 막혔는데, 받은 분기가 그대로 넘어가 Data 가 남은 Q1→Q2 변화를
+    # 이번 점검의 13F 신호로 냈다 → 최신 비교가 안 되면 받은 분기를 분석에 넘기지 않는다 (ADV 는 그대로 진행)
+    from src.analysis.signals import detect
+    h = {"cusip": "A", "issuer": "A", "title_of_class": "COM", "value_usd": 1.0, "shares": 1.0, "ticker": None,
+         "issuer_cik": None, "sic": None, "shares_outstanding": None, "shares_outstanding_partial": False, "is_etf": False}
+    q1, q2 = ({**_quarter(f), "period": p, "holdings": [h]} for p, f in (("2026Q1", "2026-05-15"), ("2026Q2", "2026-08-14")))
+    monkeypatch.setattr("src.collect.form13f.collect_13f", lambda cik: (
+        [q1, q2], [], ["13F 2026Q3: 확인 불가 (공시를 받지 못함: 원본 a)"],
+        {"2026Q1": "2026-05-15", "2026Q2": "2026-08-14", "2026Q3": "2026-11-13"}))
+    data = C.collect_live("demo2")
+    assert data["holding_changes"] == [] and data["quarters"] == []
+    assert any(u.startswith("13F 신호: 확인 불가") and "2개" in u for u in data["unavailable"])
+    assert data["adv1_new"] is not None and data["has_new_filing"] is True
+    assert not [x for x in detect(data).signals if x["source_form"] == "13F"]
+    # 최신 비교가 되면 받은 분기를 그대로 넘긴다
+    q3 = {**_quarter("2026-11-13"), "period": "2026Q3", "holdings": [h]}
+    monkeypatch.setattr("src.collect.form13f.collect_13f", lambda cik: (
+        [q1, q2, q3], [], [], {"2026Q1": "2026-05-15", "2026Q2": "2026-08-14", "2026Q3": "2026-11-13"}))
+    ok = C.collect_live("demo2")
+    assert len(ok["quarters"]) == 3 and ok["holding_changes"] and not any(u.startswith("13F 신호") for u in ok["unavailable"])
+
+
 # ---------- Codex 3차 검수 (2026-11-25) ----------
 def test_13f_crash_does_not_skip_adv(fake, monkeypatch):
     calls, _ = fake

@@ -13,7 +13,7 @@ def problems(data: dict, old: dict | None = None) -> list[str]:
     그리고 기존 저장본(old)이 있으면 그보다 나빠진 것: 새로 생긴 확인 불가, 13F 분기 수·비교표·임원 변경이 줄어듦."""
     out = []
     if DEMO_MANAGERS[data["manager_id"]]["has_13f"] and not data["quarters"]:
-        out.append("13F 분기를 하나도 받지 못함")
+        out.append("13F 분기 자료 없음 (받지 못했거나 최신 분기 비교가 안 돼 넘기지 않음)")
     if data["adv1_new"] is None:
         out.append("ADV Part 1 최신본 없음")
     if data["adv2a_new"] is None:

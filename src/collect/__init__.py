@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from src.collect.compare import compare_holdings, compare_people, compare_text
 from src.collect.form_adv import IAPD_STALE, collect_adv1, collect_adv2a, item2_declares_no_change
 from src.config import DEMO_DIR, DEMO_MANAGERS
+from src.report.format import fmt_count
 from src.state import ManagerData, Plan
 from src.validate import validate
 
@@ -74,6 +75,11 @@ def collect_live(manager_id: str) -> ManagerData:
         holding_changes, u1 = compare_holdings(quarters, next(reversed(listed), None))
     if holding_changes:   # HoldingChange 에는 분기 칸이 없어(state.py) 무엇과 무엇을 비교했는지 기록으로 남긴다
         notes.append(f"13F 비교표: {quarters[-2]['period']} → {quarters[-1]['period']} (공시 전체 기준 비중)")
+    elif m["has_13f"] and quarters:
+        # 최신 분기 비교가 안 되면(최신 분기를 못 받음·목록이 오래됨·직전 분기 없음 등) 받은 분기를 분석에 넘기지 않는다.
+        # 넘기면 Data 가 남은 과거 두 분기의 변화를 이번 점검의 13F 신호로 낸다 (Codex 12/01). ADV 는 그대로 진행
+        u1 = u1 + [f"13F 신호: 확인 불가 (최신 분기 비교가 안 돼 받은 분기 {fmt_count(len(quarters), '개')}를 분석에 넘기지 않음)"]
+        quarters = []
     person_changes, u2 = compare_people(adv1_new, adv1_old, m["last_check_date"])
     text_changes, ns, u3 = compare_text(adv2a_new, adv2a_old, m["last_check_date"], item2)
     notes += ns
