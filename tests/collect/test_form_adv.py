@@ -149,6 +149,24 @@ def test_item2_no_change_declaration_scope():
                                     "on March 28, 2025. We made routine updates and clarifying changes.") is True
 
 
+def test_item2_change_clause_inside_the_same_sentence():
+    # 12/01 재검수: 한 문장 안에서 '변경 없음' 뒤에 but·except 로 변경을 적으면 놓쳤다 (except·other than 은 True 까지 나왔다)
+    assert item2_declares_no_change("There have been no material changes to our fee schedule, but we have discontinued "
+                                    "our Small Cap Growth strategy.") is False
+    assert item2_declares_no_change("There have been no material changes since our last annual update, except that we "
+                                    "have discontinued our Small Cap Growth strategy.") is False
+    assert item2_declares_no_change("Other than the discontinuation of our Small Cap Growth strategy, there have been no "
+                                    "material changes since our last annual update.") is False
+    # 브로셔 전체의 '변경 없음' + but 로 이어진 변경 → 규칙으로 가를 수 없음(다른 변경 문장과 같은 규칙)
+    assert item2_declares_no_change("There have been no material changes to this brochure, but we have discontinued our "
+                                    "Small Cap Growth strategy.") is None
+    # 예외가 일상 수정뿐이거나 but 뒤가 틀 문장(브로셔 전달 안내)이면 그대로 '변경 없음'
+    assert item2_declares_no_change("There have been no material changes since our last annual update, except for "
+                                    "routine updates and clarifying changes.") is True
+    assert item2_declares_no_change("There have been no material changes to this brochure, but we will provide you with "
+                                    "a new brochure upon request.") is True
+
+
 def test_toc_lines_are_dropped_from_bodies():
     # Akre: "Item 3" 제목 없이 Item 2 바로 뒤에 목차가 와서 Item 2 본문에 목차 줄이 붙음
     pages = [COVER, "Item 2. Material Changes\nThere have been no material changes.\n2",

@@ -104,11 +104,15 @@ _CHANGE_WORD = re.compile(r"\b(?:add(?:ed|s)?|expand(?:ed|s)?|chang(?:ed|es)|ame
                           r"incorporat\w*|remov(?:ed|es)|replac(?:ed|es)|modifi\w*|new|now|"
                           r"updated(?!\s+(?:the|this)\s+brochure)|"
                           # 12/01 Codex: 전략·사람 변화 낱말 ("discontinued our strategy", "became our CCO")
-                          r"discontinu(?:ed|es|ing)|terminat(?:ed|es|ing)|eliminat(?:ed|es|ing)|launch(?:ed|es|ing)?|"
+                          r"discontinu(?:ed|es|ing|ation)|terminat(?:ed|es|ing|ion)|eliminat(?:ed|es|ing|ion)|launch(?:ed|es|ing)?|closure|"
                           r"clos(?:ed|ing)|became|appoint(?:ed|ment)|hired|joined|depart(?:ed|ure)|retire[ds]?|"
                           r"resign(?:ed|ation)|promot(?:ed|ion)|acquir(?:ed|es)|merg(?:ed|er)|"
                           r"reduc(?:ed|es)|increas(?:ed|es)|decreas(?:ed|es)|no\s+longer)\b", re.IGNORECASE)
 _QUOTES = re.compile("[\"'‘’“”]")
+# 한 문장 안의 대조·예외 절: "…no material changes to our fees, but we discontinued …", "…, except that we …" (12/01 재검수)
+_CLAUSE = re.compile(r"\s*[,;]?\s*\b(but|however|although|though|except(?:\s+that|\s+for)?|other\s+than)\b,?\s*",
+                     re.IGNORECASE)
+_NEGATED_CHANGE = re.compile(r"\bno\s+(?:other\s+)?(?:material\s+)?changes?\b", re.IGNORECASE)
 # 틀 문장 ① 이 절 소개: "This Item 2 discusses …", "In this Item, we are required to discuss …"
 _GUIDE = re.compile(r"^(?:in\s+)?this\s+(?:item(?:\s+\d+)?|section|summary)\b", re.IGNORECASE)
 _GUIDE_GENERIC = re.compile(r"(?:material\s+)?changes?(?:\s+that)?(?:\s+(?:have|has)\s+been|\s+were|\s+are|\s+will\s+be)?"
@@ -168,6 +172,19 @@ def _no_change_scope(s: str) -> str | None:
     return "whole" if not tail or _WHOLE_OBJ.match(t, tail.end()) else "part"
 
 
+def _clauses(sentence: str) -> list[tuple[str, str]]:
+    """문장 → [(이어 준 말, 절)]. but·however·except·other than 으로 나눈다. 첫 절의 이어 준 말은 ''."""
+    parts = _CLAUSE.split(sentence)
+    out = [("", parts[0])] + [(parts[i].lower(), parts[i + 1]) for i in range(1, len(parts) - 1, 2)]
+    return [(c, t) for c, t in out if t.strip()]
+
+
+def _changes_in(text: str) -> bool:
+    """변경 낱말이 있는가. routine·clarifying 문구와 '변경 없음' 표현(no material changes 등)은 빼고 본다."""
+    t = _NEGATED_CHANGE.sub(" ", _NO_CHANGE.sub(" ", _ROUTINE.sub(" ", _QUOTES.sub("", text))))
+    return bool(_CHANGE_WORD.search(t))
+
+
 def item2_declares_no_change(item2: str | None) -> bool | None:
     """True = '중요 변경 없음' / False = 변경을 적음 / None = 판단 불가(확인 불가로 기록).
     PM 11/25 승인 규칙 + Codex 12/01 보완(문장마다 선언의 범위와 틀 문장을 가린다):
@@ -177,10 +194,18 @@ def item2_declares_no_change(item2: str | None) -> bool | None:
       틀 문장뿐이거나 변경 낱말 없는 다른 문장만 있어 판단할 수 없음"""
     if not item2:
         return None
-    sentences = _sentences(item2)
-    scopes = [_no_change_scope(s) for s in sentences]
-    rest = [s for s, sc in zip(sentences, scopes) if sc is None]
-    changed = [s for s in rest if not _boilerplate(s) and _CHANGE_WORD.search(_ROUTINE.sub(" ", s))]
+    units, scopes = [], []        # 문장을 대조·예외 절로 나눈 단위와 그 '변경 없음' 선언 범위
+    for sentence in _sentences(item2):
+        clauses = _clauses(sentence)
+        # 예외 절(except that …, other than …)에 변경이 적혀 있으면 그 문장의 '변경 없음'은 브로셔 전체 선언이 아니다
+        qualified = any(c.startswith(("except", "other")) and _changes_in(t) for c, t in clauses)
+        for _, t in clauses:
+            scope = _no_change_scope(t)
+            units.append(t)
+            scopes.append("part" if scope == "whole" and qualified else scope)
+    rest = [t for t, sc in zip(units, scopes) if sc is None]
+    changed = [t for t in rest if not _boilerplate(t) and _changes_in(t)]
+    changed += [t for t, sc in zip(units, scopes) if sc is not None and _changes_in(t)]   # 선언 절 안에 같이 적은 변경
     listed = _lists_items(item2)
     if "whole" in scopes:
         return None if listed or changed or len(item2) >= 600 else True
