@@ -260,6 +260,17 @@ def test_list_failure_falls_back_to_cache_and_says_so(env, monkeypatch):
     assert sec_client.sec_get_list("https://api.adviserinfo.sec.gov/none", ok) == (None, False)
 
 
+def test_list_check_error_counts_as_wrong_shape_and_keeps_cache(env):
+    # Codex 12/01: 모양 검사가 예외를 내면(filings 가 배열) 정상 저장본으로 넘어가지 못하고 13F 수집 전체가 멈췄다
+    _, use = env
+    use([FakeResp(200, b'{"filings": {"recent": {}}}'), FakeResp(200, b'{"filings": [{"recent": {}}]}')])
+    url = "https://data.sec.gov/submissions/CIK3.json"
+    check = lambda d: isinstance(d["filings"].get("recent"), dict)       # 배열이면 AttributeError
+    assert sec_client.sec_get_list(url, check) == ({"filings": {"recent": {}}}, True)
+    assert sec_client.sec_get_list(url, check) == ({"filings": {"recent": {}}}, False)   # 예외 없이 저장본, 최신 아님
+    assert json.loads(sec_client._cache_path(url).read_bytes()) == {"filings": {"recent": {}}}
+
+
 def test_non_json_first_response_is_not_cached(env):
     _, use = env
     s = use([FakeResp(200, b"<html>x</html>"), FakeResp(200, b'{"v": 2}')])

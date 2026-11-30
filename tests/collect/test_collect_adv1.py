@@ -333,3 +333,14 @@ def test_stale_iapd_is_recorded(monkeypatch):
     monkeypatch.setattr(form_adv, "sec_get_list", lambda url, check: (real(url, check)[0], False))   # 저장본으로 대체됨
     new, old, notes, unavailable = form_adv.collect_adv1(CRD, "2026-06-30")
     assert new["filed_date"] == "2026-07-13" and any(form_adv.IAPD_STALE in n for n in notes)
+
+
+def test_iapd_shape_check_needs_a_field_we_use():
+    # Codex 12/01 같은 종류: 빈 내용·다른 모양의 IAPD 응답이 정상 저장본을 덮어쓰지 않게, 쓰는 칸이 하나는 맞아야 통과
+    wrap = lambda ia: {"hits": {"hits": [{"_source": {"iacontent": ia if isinstance(ia, str) else json.dumps(ia)}}]}}
+    assert form_adv._ia_ok(wrap({"basicInformation": {"advFilingDate": "03/31/2026"}}))
+    assert form_adv._ia_ok(wrap({"brochures": {"brochuredetails": []}}))
+    bad = [wrap({}), wrap({"basicInformation": []}), wrap({"basicInformation": {"advFilingDate": ""}}),
+           wrap({"brochures": {"brochuredetails": "x"}}), wrap("not json"), wrap([1]),
+           {"hits": {"hits": []}}, {"hits": []}, [], None]
+    assert [form_adv._ia_ok(b) for b in bad] == [False] * len(bad)

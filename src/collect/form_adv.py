@@ -235,10 +235,18 @@ def _ia(d) -> dict:
 
 
 def _ia_ok(d) -> bool:
+    """IAPD 회사 정보 응답 모양: iacontent 가 dict 이고, 쓰는 칸(기본 정보의 마지막 ADV 제출일, 브로셔 목록) 중
+    하나 이상이 맞는 모양이다. 빈 내용·다른 모양의 응답이 정상 저장본을 덮어쓰지 않게 (Codex 12/01)."""
     try:
-        return isinstance(_ia(d), dict)
-    except (TypeError, KeyError, IndexError, ValueError):
+        ia = _ia(d)
+    except (TypeError, KeyError, IndexError, ValueError, AttributeError):
         return False
+    if not isinstance(ia, dict):
+        return False
+    basic, broch = ia.get("basicInformation"), ia.get("brochures")
+    has_basic = isinstance(basic, dict) and isinstance(basic.get("advFilingDate"), str) and bool(basic["advFilingDate"].strip())
+    has_broch = isinstance(broch, dict) and isinstance(broch.get("brochuredetails"), list)
+    return has_basic or has_broch
 
 
 def _iacontent(crd: str) -> tuple[dict | None, bool]:

@@ -151,3 +151,21 @@ def test_stale_list_means_latest_unknown(monkeypatch):
     quarters, notes, unavailable, listed = form13f.collect_13f(CIK, 2)
     assert listed is None and [q["period"] for q in quarters] == ["2024Q1", "2024Q2"]
     assert any("13F 공시 목록" in u and "저장본" in u for u in unavailable)
+
+
+def test_submissions_shape_check_rejects_wrong_types_and_empty_lists():
+    # Codex 12/01: filings 가 배열이면 예외, 네 목록이 모두 비면 통과해 정상 저장본을 덮어썼다
+    good = {"filings": {"recent": {"form": ["13F-HR"], "reportDate": ["2024-06-30"], "filingDate": ["2024-08-14"],
+                                   "accessionNumber": ["a"]}}}
+    assert form13f._is_submissions(good) is True
+    recent = good["filings"]["recent"]
+    bad = [None, [], "x", {"filings": []}, {"filings": [{"recent": {}}]}, {"filings": {"recent": []}},
+           {"filings": {"recent": {**recent, "form": "13F-HR"}}},
+           {"filings": {"recent": {**recent, "form": ["13F-HR", "13F-HR"]}}},
+           {"filings": {"recent": {"form": [], "reportDate": [], "filingDate": [], "accessionNumber": []}}}]
+    assert [form13f._is_submissions(b) for b in bad] == [False] * len(bad)
+
+
+def test_submissions_in_wrong_shape_is_unavailable_not_an_error(monkeypatch):
+    (quarters, notes, unavailable, listed), _ = _run(monkeypatch, {SUB: {"filings": [{"recent": {}}]}})
+    assert quarters == [] and listed == {} and any("13F 공시 목록: 확인 불가" in u for u in unavailable)

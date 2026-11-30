@@ -121,6 +121,14 @@ def _save(path: Path, body: bytes, url: str) -> None:
         log.warning("원본 저장 실패(%s): %s", type(e).__name__, url)
 
 
+def _passes(check, value) -> bool:
+    """모양 검사. 검사가 예외를 내면(예: 배열 자리에 dict 를 가정) '모양이 다름'으로 본다 — 저장본으로 넘어가게 (Codex 12/01)."""
+    try:
+        return bool(check(value))
+    except Exception:  # noqa: BLE001 — 외부 응답이라 어떤 모양이든 올 수 있다
+        return False
+
+
 def _fresh(url: str, kind: str, check=None):
     """새로 받아 해석·모양 검사를 통과한 값만 저장하고 돌려준다. 아니면 None (점검 화면 HTML·오류 JSON 이 저장본을 덮어쓰지 않게)."""
     user_agent = _user_agent()
@@ -129,7 +137,7 @@ def _fresh(url: str, kind: str, check=None):
         return None
     resp = _fetch(url, user_agent)
     value = _decode(resp.content, kind, url) if resp is not None else None
-    if value is None or (check is not None and not check(value)):
+    if value is None or (check is not None and not _passes(check, value)):
         if value is not None:
             log.warning("SEC 응답 모양이 예상과 다름(저장하지 않음): %s", url)
         return None
@@ -159,7 +167,7 @@ def sec_get_list(url: str, check) -> tuple[dict | None, bool]:
     path = _cache_path(url)
     if path.exists():
         cached = _decode(path.read_bytes(), "json", url)
-        if cached is not None and check(cached):
+        if cached is not None and _passes(check, cached):
             log.warning("새로 받지 못해 저장본 사용: %s", url)
             return cached, False
     return None, False

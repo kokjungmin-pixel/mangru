@@ -167,10 +167,15 @@ def _holding(r: dict, e: dict) -> dict:
 
 
 def _is_submissions(d) -> bool:
-    """submissions 응답 모양: filings.recent 의 네 목록이 있고 길이가 같다 (오류 JSON 은 저장하지 않게)."""
-    recent = ((d or {}).get("filings") or {}).get("recent") if isinstance(d, dict) else None
-    cols = [recent.get(k) for k in ("form", "reportDate", "filingDate", "accessionNumber")] if isinstance(recent, dict) else []
-    return len(cols) == 4 and all(isinstance(c, list) for c in cols) and len({len(c) for c in cols}) == 1
+    """submissions 응답 모양: filings.recent 의 네 목록이 모두 list 이고 길이가 같으며 비어 있지 않다.
+    오류 JSON·빈 목록이 정상 저장본을 덮어쓰지 않게 한다. 칸마다 자료형을 보고 예외를 내지 않는다
+    (Codex 12/01: filings 가 배열이면 예외, 네 목록이 모두 비면 통과해 저장본을 덮어씀)."""
+    filings = d.get("filings") if isinstance(d, dict) else None
+    recent = filings.get("recent") if isinstance(filings, dict) else None
+    if not isinstance(recent, dict):
+        return False
+    cols = [recent.get(k) for k in ("form", "reportDate", "filingDate", "accessionNumber")]
+    return all(isinstance(c, list) for c in cols) and len({len(c) for c in cols}) == 1 and len(cols[0]) > 0
 
 
 def collect_13f(cik: str, n: int = HISTORY_QUARTERS) -> tuple[list[dict], list[str], list[str], dict[str, str] | None]:
