@@ -1,10 +1,10 @@
 """화면에 그릴 값 만들기 (Frontend · 조재연). 계산은 하지 않고 상태 값을 옮기기만 한다 (B5 "지킬 것").
 Streamlit 없이 테스트할 수 있게 app.py 와 나눴다."""
-import os
 import re
 
 from src.config import DEMO_MANAGERS
-from src.graph import stream_run
+from src.graph import initial_state, stream_run
+from src.llm import is_mock
 from src.report.format import fmt_change_pp, fmt_count, fmt_usd, unknown_numbers
 from src.report.pdf import render_pdf
 
@@ -299,26 +299,29 @@ def _withhold(s: dict, view: dict) -> dict:
     return view
 
 
+MOCK_REQUIRED = ("데모 모드는 모의 LLM(LLM_MOCK=1, 기본값)에서만 실행합니다. 지금 설정은 실제 모델 호출이라 점검을 "
+                 "시작하지 않았습니다 (저장본과 맞지 않는 분석이 외부 모델을 부르지 않게).")
+
+
+def demo_ready(demo_mode: bool = True) -> str | None:
+    """데모를 시작해도 되는가 — 안 되면 그 이유. 데모 모드는 저장본만 쓰므로(A9) 모의 LLM 이 켜져 있어야 한다.
+    공용 환경 변수는 바꾸지 않고 확인만 한다: 한 프로세스에서 여러 요청이 돌아, 요청마다 LLM_MOCK 을 바꾸면 동시에 돈
+    다른 데모가 실제 모델 경로에 들어갈 수 있다 (Codex 12/01 재검수)."""
+    return MOCK_REQUIRED if demo_mode and not is_mock() else None
+
+
 def run_check(manager_name: str, demo_mode: bool = True) -> dict:
-    """그래프를 한 번 돌려 화면에 보관할 결과를 만든다.
-    데모 모드는 저장본만 쓴다(A9): 분석 저장본이 수집본과 안 맞아도 외부 모델을 부르지 않게 실행 동안 LLM_MOCK=1 로 두고,
-    끝나면 원래 값으로 돌린다 (Codex 12/01: 데모에서도 LLM 호출 경로에 들어갔다)."""
+    """그래프를 한 번 돌려 화면에 보관할 결과를 만든다. 데모 모드인데 모의 LLM 이 아니면 시작하지 않는다(demo_ready)."""
+    request = f"{manager_name} 반기 점검 준비해줘"
     lines, state = [], None
-    before = os.environ.get("LLM_MOCK")
-    if demo_mode:
-        os.environ["LLM_MOCK"] = "1"
-    try:
-        for ev in stream_run(f"{manager_name} 반기 점검 준비해줘", demo_mode=demo_mode):
+    if why := demo_ready(demo_mode):
+        state = {**initial_state(request, demo_mode), "status": "failed", "notices": [why]}
+    else:
+        for ev in stream_run(request, demo_mode=demo_mode):
             state = ev["state"]
             line = progress_line(ev["step"], state) if ev["step"] != "done" else None
             if line and line not in lines:
                 lines.append(line)
-    finally:
-        if demo_mode:
-            if before is None:
-                os.environ.pop("LLM_MOCK", None)
-            else:
-                os.environ["LLM_MOCK"] = before
     pdf, name, pdf_error = pdf_file(state)
     return {"manager_name": manager_name, "state": state, "lines": lines, "pdf": pdf, "pdf_name": name,
             "pdf_error": pdf_error}

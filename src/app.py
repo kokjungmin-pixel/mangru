@@ -15,8 +15,8 @@ import streamlit as st
 from src.config import DEMO_MANAGERS
 from src.report.draft import OPTION_LABELS
 from src.report.format import fmt_count
-from src.ui.result import (early_exit_view, holding_table, manager_facts, md, result_view, run_check, sentence_line,
-                           verdict)
+from src.ui.result import (demo_ready, early_exit_view, holding_table, manager_facts, md, result_view, run_check,
+                           sentence_line, verdict)
 
 
 def _lines(items):
@@ -28,6 +28,8 @@ st.set_page_config(page_title="망루", page_icon="🗼", layout="wide")
 st.title("망루 — 위탁운용사 점검 AI")
 st.caption("데모 모드: 미리 받아 둔 SEC 공시 저장본으로 실행합니다.")
 name = st.selectbox("운용사", [m["name"] for m in DEMO_MANAGERS.values()])
+if not_ready := demo_ready():   # 모의 LLM 이 아니면 데모를 시작하지 않는다 (공용 설정은 바꾸지 않음)
+    st.warning(md(not_ready))
 if st.button("점검 시작"):
     with st.spinner("점검 중…"):
         st.session_state["result"] = run_check(name)

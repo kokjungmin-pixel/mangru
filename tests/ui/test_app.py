@@ -447,17 +447,50 @@ def test_pdf_lists_removed_sentence_count_not_text(monkeypatch):
     assert "LEE, JOHN" not in text and "1개" in text
 
 
-def test_demo_run_never_calls_an_external_model(monkeypatch):
-    # 분석 저장본이 수집본과 안 맞으면 데모 모드에서도 LLM 호출 경로에 들어갔다(LLM_MOCK=0 이면 실제 호출)
+def test_demo_does_not_start_unless_mock_mode_is_on(monkeypatch):
+    # 분석 저장본이 수집본과 안 맞으면 데모 모드에서도 LLM 호출 경로에 들어갔다(LLM_MOCK=0 이면 실제 호출).
+    # 12/01 재검수: 요청마다 공용 LLM_MOCK 을 바꾸면 동시에 돈 다른 데모가 실제 모델 경로에 들어간다
+    # → 설정은 건드리지 않고, 모의 모드가 아니면 데모를 시작하지 않는다
     import src.analysis as A
     import src.llm as L
-    from src.ui.result import run_check
-    sent, saved = [], []
+    import src.ui.result as R
+    sent, saved, ran = [], [], []
     monkeypatch.setattr(A, "_save_cache", lambda data, result: saved.append(data["manager_id"]))   # 실제 저장본에 쓰지 않게
     monkeypatch.setenv("LLM_MOCK", "0")
     monkeypatch.setenv("MODEL_ANALYST", "gemini-3.8-flash")
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-not-a-real-key")             # 아래 가짜 전송이 받으므로 쓰이지 않는다
     monkeypatch.setattr(L, "_send_by_provider", lambda *a, **k: sent.append(a[0]) or ("{}", 0, 0))
-    res = run_check(NAMES["demo2"])
-    assert res["state"]["status"] == "done" and sent == [] and saved == []
-    assert os.environ["LLM_MOCK"] == "0"                                    # 끝나면 원래 설정으로 돌아온다
+    real_stream = R.stream_run
+    monkeypatch.setattr(R, "stream_run", lambda *a, **k: ran.append(a) or real_stream(*a, **k))
+    res = R.run_check(NAMES["demo2"])
+    assert res["state"]["status"] == "failed" and ran == [] and sent == [] and saved == []
+    assert any("LLM_MOCK" in n for n in res["state"]["notices"]) and res["pdf"] is None
+    assert os.environ["LLM_MOCK"] == "0"                                    # 설정을 바꾸지 않는다
+
+
+def test_demo_run_never_writes_the_shared_llm_setting(monkeypatch):
+    # 실행 도중 같은 프로세스의 다른 요청이 보는 LLM_MOCK 이 바뀌면 안 된다 (Streamlit 은 한 프로세스에서 여러 요청을 돌린다)
+    import src.ui.result as R
+    writes = []
+
+    class Watched(dict):
+        def __setitem__(self, k, v):
+            writes.append(k)
+            super().__setitem__(k, v)
+
+        def pop(self, k, *default):
+            writes.append(k)
+            return super().pop(k, *default)
+    monkeypatch.setattr(os, "environ", Watched(os.environ))
+    monkeypatch.delitem(os.environ, "LLM_MOCK", raising=False)              # 기본값(없음) = 모의 모드
+    writes.clear()
+    res = R.run_check(NAMES["demo1"])
+    assert res["state"]["status"] == "done" and "LLM_MOCK" not in writes
+
+
+def test_app_warns_before_start_when_mock_mode_is_off(monkeypatch):
+    monkeypatch.setenv("LLM_MOCK", "0")
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    assert any("LLM_MOCK" in w.value for w in at.warning)
+    at.button[0].click().run()
+    assert any("LLM_MOCK" in e.value for e in at.error) and len(at.get("download_button")) == 0
