@@ -3,12 +3,16 @@ Frontend 는 자기 폴더만 고친다(CLAUDE.md 규칙 6). 아래는 지금 �
 담당 파트가 고치면 XPASS 로 실패하므로, 그때 xfail 표시만 지우면 회귀 테스트가 된다. 데모 저장본(data_cache/demo/)을 쓴다."""
 import copy
 import io
+import json
 
 import pdfplumber
 import pytest
 
 import src.graph as G
+from src.analysis import fingerprint
 from src.analysis.verify import verify_report
+from src.collect import load_demo
+from src.config import DEMO_DIR, DEMO_MANAGERS
 from src.mock_data import sample
 from src.report.pdf import render_pdf
 
@@ -71,3 +75,13 @@ def test_removed_number_does_not_come_back_in_pdf(monkeypatch):
     st = _last("Akre 반기 점검 준비해줘")
     assert not any("$999B" in x["text"] for x in st["draft"]["sentences"])        # 본문에서는 지워짐 (지금도 통과)
     assert "$999B" not in _pdf_text(st)                                          # 하단 삭제 내역에 다시 나옴 (실패)
+
+
+@pytest.mark.xfail(strict=True, reason="Data 데모 분석 저장본(data_cache/demo/*/analysis.json)의 fingerprint 가 #26 에서 다시 만든 "
+                                       "manager_data.json 과 달라 쓰이지 않음 → LLM_MOCK=0 으로 scripts/analysis_build_demo.py 재실행")
+def test_demo_analysis_cache_matches_manager_data():
+    # 리뷰 11/30: 저장본이 안 맞으면 데모 모드가 mock 으로 다시 계산해 '운용사가 밝힌 전략'이 세 곳 모두 확인 불가가 된다
+    stale = [mid for mid in DEMO_MANAGERS
+             if json.loads((DEMO_DIR / mid / "analysis.json").read_text(encoding="utf-8"))["fingerprint"]
+             != fingerprint(load_demo(mid))]
+    assert stale == []

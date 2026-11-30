@@ -1,5 +1,7 @@
 """화면에 그릴 값 만들기 (Frontend · 조재연). 계산은 하지 않고 상태 값을 옮기기만 한다 (B5 "지킬 것").
 Streamlit 없이 테스트할 수 있게 app.py 와 나눴다."""
+import re
+
 from src.graph import stream_run
 from src.report.format import fmt_change_pp, fmt_count, fmt_usd
 from src.report.pdf import render_pdf
@@ -20,14 +22,17 @@ def progress_line(step: str, s: dict) -> str | None:
     if step == "analyze":
         sig = s["analysis"]["signals"]
         alerts = sum(1 for x in sig if x["level"] == "alert")
-        return f"신호 {fmt_count(len(sig), '건')} 감지 (경보 {alerts}, 관찰 {len(sig) - alerts})"
+        return f"신호 {fmt_count(len(sig), '건')} 감지 (경보 {fmt_count(alerts, '건')}, 관찰 {fmt_count(len(sig) - alerts, '건')})"
     if step == "debate":
         d = s["debate"]
         return f"토론 완료: 미설명 {fmt_count(d['unexplained_count'], '건')}" if d["held"] else "토론 기준 미달 → 토론 없음"
     if step == "draft":
         return "리포트 초안 작성"
-    if step == "verify":   # 결과 표시·다운로드와 같은 기준 (verdict)
-        return verdict(s)[1]
+    if step == "verify":
+        if s["status"] == "running":   # 검증 실패 → 분석·토론 재수행 중(실제 모드). 아직 결과가 아니라 verdict 를 쓰지 않는다
+            rerun = [n for n in s["notices"] if n.startswith("검증 실패 →")]
+            return rerun[-1] if rerun else "검증 실패 → 다시 실행"
+        return verdict(s)[1]           # 결과 표시·다운로드와 같은 기준
     return None
 
 
@@ -134,12 +139,18 @@ def holding_table(s: dict) -> dict | None:
 # ---------- B5 결과 세 칸 ----------
 LEVEL_BADGES = {"alert": ("경보", "red"), "watch": ("관찰", "yellow")}   # B5: 강조색은 경보(빨강)·관찰(노랑)에만
 SIGNAL_KINDS = {"strategy_drift": "전략 이탈", "key_person": "핵심 인력", "peer_anomaly": "Peer 대비 이상"}
-_MD_SPECIAL = "\\`*~$"   # 밑줄은 넣지 않는다: 단어 안 밑줄(URL·ADV_Filing_Data)은 기울임이 되지 않고, 이스케이프하면 링크가 깨진다
+_MD_SPECIAL = "\\`*~$[]"   # 어디에 있어도 서식이 되는 글자
+# 밑줄은 단어 사이(ADV_Filing_Data, URL 의 crd_iapd)면 기울임이 되지 않으므로 그대로 두고, 단어 끝의 밑줄('_핵심_')만 막는다
+_MD_UNDERSCORE = re.compile(r"(?<![0-9A-Za-z])_|_(?![0-9A-Za-z])")
+# 줄 머리에서만 서식이 되는 것: 제목(#)·인용(>)·목록(-, +, '1.')·구분선/제목 밑줄(=, -)
+_MD_LINE_HEAD = re.compile(r"(?m)^([ \t]*)([#>+=-]|\d+(?=[.)]))")
 
 
 def md(text: str) -> str:
-    """Streamlit 마크다운에서 글자 그대로 보이게. '$12B → $7.8B' 가 수식으로, '*' 가 기울임으로 바뀌지 않게 한다."""
-    return "".join("\\" + ch if ch in _MD_SPECIAL else ch for ch in text)
+    """Streamlit 마크다운에서 글자 그대로 보이게. '$12B → $7.8B' 가 수식으로, '*'·'_핵심_' 이 기울임으로, '[주의]' 가 링크로,
+    줄 머리의 '#'·'- '·'2026. ' 이 제목·목록으로 바뀌지 않게 한다 (리뷰 11/30: LLM 문장이 그대로 들어온다)."""
+    out = _MD_UNDERSCORE.sub(r"\\_", "".join("\\" + ch if ch in _MD_SPECIAL else ch for ch in text))
+    return _MD_LINE_HEAD.sub(lambda m: m.group(1) + (m.group(2) + "\\" if m.group(2)[0].isdigit() else "\\" + m.group(2)), out)
 
 
 def sentence_line(x: dict) -> str:

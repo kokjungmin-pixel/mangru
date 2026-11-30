@@ -98,6 +98,24 @@ def test_item2_listing_items_is_a_declared_change():
     assert item2_declares_no_change(listed.format("\uf0b7")) is False
     # '중요 변경 없음'이라면서 Item 을 나열하면 규칙으로는 가를 수 없다 → None (확인 불가)
     assert item2_declares_no_change("There have been no material changes. Item 4.E was updated for AUM.") is None
+    assert item2_declares_no_change("There have been no material changes. See Item 4 and Item 5 for details.") is None
+    # Brown 2026-03 본: 글머리표 없이 '−' 로 Item 하나를 고쳤다고 적음 → 번호 + 변경 낱말
+    assert item2_declares_no_change("The following material changes were made since our last annual amendment: −\n"
+                                    "Item 4.E was amended to update the Assets Under Management") is False
+    assert item2_declares_no_change("We made routine updates. Item 5 was updated to reflect our fee schedule.") is False
+
+
+def test_item2_reference_alone_is_not_a_listing():
+    # 리뷰 11/30: 'Item 숫자' 가 나오기만 해도 나열로 봐서 '변경 없음' 이 None, routine 수정이 False 가 됐다.
+    # 자기 소개(this Item 2)와 참조 한 번(See Item 4 for …)은 바뀐 곳 나열이 아니다
+    assert item2_declares_no_change("There have been no material changes to this Item 2 since our last annual update.") is True
+    assert item2_declares_no_change("There have been no material changes since our last annual amendment. "
+                                    "See Item 4 for a description of our services.") is True
+    assert item2_declares_no_change("Since our last annual update filed on March 28, 2025, we have made routine updates "
+                                    "and clarifying changes, as summarized in this Item 2.") is True
+    # PM 11/25 규칙은 그대로: routine 문구도 제출일 안내도 아닌 문장이 있으면 True 가 아니다(소개 문장 포함)
+    assert item2_declares_no_change("This Item 2 discusses material changes since our last annual update. "
+                                    "We have made routine updates and clarifying changes to the brochure.") is False
 
 
 def test_toc_lines_are_dropped_from_bodies():

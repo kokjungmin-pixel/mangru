@@ -144,6 +144,17 @@ def test_progress_lines():
     assert progress_line("plan", s) == "계획: Warburg, 13F 제외(ADV만)"
     assert progress_line("collect", {**s, "status": "early_exit"}) == "새 공시 없음 → 종료"
     assert progress_line("analyze", {**s, "status": "failed", "notices": ["analyze 단계 오류: boom"]}).startswith("중단")
+    sig = [{"level": "alert"}, {"level": "watch"}, {"level": "watch"}]
+    assert progress_line("analyze", {**s, "analysis": {"signals": sig}}) == "신호 3건 감지 (경보 1건, 관찰 2건)"
+
+
+def test_verify_rerun_progress_line_is_not_a_final_failure():
+    # 리뷰 11/30: 실제 모드에서 검증 실패 → 분석 재수행 중인데 진행 줄이 '문장 0개 삭제·PDF 없음'(최종 결과)으로 나왔다
+    s = _state(status="running", verify={"passed": False}, next_step="analyze",
+               notices=["검증 실패 → analyze부터 재수행 1/2"])
+    assert progress_line("verify", s) == "검증 실패 → analyze부터 재수행 1/2"
+    assert progress_line("verify", {**s, "notices": []}) == "검증 실패 → 다시 실행"
+    assert progress_line("verify", _state()) == verdict(_state())[1] == "검증 통과"   # 끝난 뒤에는 결과와 같은 기준
 
 
 def test_mismatch_is_detected_from_state():
@@ -268,6 +279,12 @@ def test_result_view_uses_only_sentences_left_after_verification():
 def test_markdown_text_is_escaped():
     from src.ui.result import md
     assert md("운용자산 $12B → $7.8B *주의* ADV_Filing_Data") == r"운용자산 \$12B → \$7.8B \*주의\* ADV_Filing_Data"
+    # 리뷰 11/30: LLM 문장의 링크 모양·단어 끝 밑줄·줄 머리 제목·목록 표시도 글자 그대로
+    assert md("[주의] _핵심_ 문장") == r"\[주의\] \_핵심\_ 문장"
+    assert md("# 1 보유 종목") == r"\# 1 보유 종목" and md("- 항목") == r"\- 항목" and md("> 인용") == r"\> 인용"
+    assert md("2026. 결과") == r"2026\. 결과" and md("첫 줄\n1) 둘째") == "첫 줄\n" + r"1\) 둘째"
+    url = "https://files.adviserinfo.sec.gov/IAPD/Content/Common/crd_iapd_Brochure.aspx?BRCHR_VRSN_ID=12"
+    assert md(url) == url                                            # 단어 사이 밑줄은 그대로(링크가 깨지지 않게)
 
 
 def test_sentence_line_marks_opinion_and_links_sources():

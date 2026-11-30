@@ -14,6 +14,7 @@ import streamlit as st
 
 from src.config import DEMO_MANAGERS
 from src.report.draft import OPTION_LABELS
+from src.report.format import fmt_count
 from src.ui.result import holding_table, manager_facts, md, result_view, run_check, sentence_line, verdict
 
 
@@ -47,7 +48,7 @@ if res:
     for label, items in (("알림", s["notices"]), ("확인 불가", s["unavailable"]),
                          ("검증에서 삭제된 문장", s["removed_sentences"])):
         if items:
-            with st.expander(f"{label} {len(items)}건"):
+            with st.expander(f"{label} {fmt_count(len(items), '건')}"):
                 for it in items:
                     st.write(f"- {md(it)}")
     if view:
@@ -84,7 +85,7 @@ if res:
         st.caption("비중 변화가 큰 순 · 출처: " + " / ".join(
             f"[{e['source']}, 기준일 {e['as_of']}]({e['url']})" for e in table["evidence"]))
     if (s.get("draft") or {}).get("sources"):
-        with st.expander(f"출처 {len(s['draft']['sources'])}건"):
+        with st.expander(f"출처 {fmt_count(len(s['draft']['sources']), '건')}"):
             for e in s["draft"]["sources"]:
                 st.markdown(f"- [{md(e['source'])}]({e['url']}) · 기준일 {e['as_of']}")
     if s.get("data"):

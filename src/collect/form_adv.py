@@ -90,8 +90,11 @@ def split_items(pages: list[str]) -> tuple[dict[str, str], dict[str, int]]:
 _NO_CHANGE = re.compile(
     r"no\s+material\s+changes?|not\s+been\s+any\s+material\s+changes?|has\s+not\s+been\s+materially\s+(?:amended|changed)",
     re.IGNORECASE)
-# Item 번호나 글머리표로 바뀐 곳을 나열 (Brown·Warburg). \uf0b7 = Symbol 글꼴 글머리표 (compare._BULLETS 와 같게)
-_LISTED = re.compile("\\bItem\\s+\\d|[•\uf0b7]")
+# 글머리표로 바뀐 곳을 나열 (Brown). \uf0b7 = Symbol 글꼴 글머리표 (compare._BULLETS 와 같게)
+_BULLET = re.compile("[•\uf0b7]")
+_ITEM_REF = re.compile(r"\bItem\s+(\d+)")
+# 문장 나누기. "Item 4. Advisory Business"(Warburg) 의 번호 뒤 마침표에서는 나누지 않는다
+_SENTENCE_END = re.compile(r"(?<=[.!?])(?<!Item \d\.)(?<!Item \d\d\.)\s+(?=[A-Z])")
 _ROUTINE = re.compile(r"routine\s+updates?|clarifying\s+changes?", re.IGNORECASE)   # Akre
 _FILED = re.compile(r"\b(?:filed|dated)\b", re.IGNORECASE)   # '지난 제출일' 안내 문장
 # routine 문구를 뺀 나머지에 이런 낱말이 있으면 내용 변경 문장이다 ("routine updates and added a new strategy")
@@ -102,8 +105,24 @@ _CHANGE_WORD = re.compile(r"\b(?:add(?:ed|s)?|expand(?:ed|s)?|chang(?:ed|es)|ame
                           r"updated(?!\s+(?:the|this)\s+brochure))\b", re.IGNORECASE)
 
 
+def _sentences(text: str) -> list[str]:
+    return [s for s in _SENTENCE_END.split(" ".join(text.split())) if s]
+
+
+def _lists_items(item2: str) -> bool:
+    """바뀐 곳을 Item 번호·글머리표로 나열했는가: 글머리표(Brown 2026-07), Item 2 가 아닌 Item 두 개 이상(Warburg),
+    또는 Item 번호와 변경 낱말이 한 문장에 있음(Brown 2026-03 "Item 4.E was amended").
+    'this Item 2'(자기 소개)나 'See Item 4 for …'(참조 한 번)는 나열이 아니다 (리뷰 11/30: 번호만 나와도 나열로 봐서
+    '변경 없음' 이 확인 불가, routine 수정이 '운용사가 밝힌 변경' 으로 잘못 나왔다)."""
+    if _BULLET.search(item2):
+        return True
+    if len({n for n in _ITEM_REF.findall(item2) if n != "2"}) >= 2:
+        return True
+    return any(_CHANGE_WORD.search(s) for s in _sentences(item2) if any(n != "2" for n in _ITEM_REF.findall(s)))
+
+
 def _routine_only(item2: str) -> bool:
-    sentences = [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", " ".join(item2.split())) if s]
+    sentences = _sentences(item2)
     return any(_ROUTINE.search(s) for s in sentences) and all(
         (_ROUTINE.search(s) or _FILED.search(s)) and not _CHANGE_WORD.search(_ROUTINE.sub(" ", s)) for s in sentences)
 
@@ -115,7 +134,7 @@ def item2_declares_no_change(item2: str | None) -> bool | None:
     '변경 없음'이라면서 Item 을 나열하거나 600자 이상이면 규칙으로 가를 수 없어 None."""
     if not item2:
         return None
-    listed = bool(_LISTED.search(item2))
+    listed = _lists_items(item2)
     if _NO_CHANGE.search(item2):
         return None if listed or len(item2) >= 600 else True
     return not listed and _routine_only(item2)

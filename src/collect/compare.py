@@ -6,6 +6,7 @@ import math
 import re
 
 from src.config import NEW_OFFICER_WINDOW_MONTHS, TEXT_MATERIAL_SIMILARITY
+from src.report.format import fmt_count
 
 SCHEDULE_A = "Form ADV Part 1A Schedule A"
 _SUFFIXES = {"JR", "SR", "II", "III", "IV"}
@@ -34,7 +35,7 @@ def compare_holdings(quarters: list[dict], latest_listed: str | None = None) -> 
            for q in (old, new)}
     if any(bad.values()):   # NaN 하나가 합계와 모든 비중을 NaN 으로 만든다
         return [], ["13F 비교표: 확인 불가 (금액·주식 수가 숫자가 아니거나 음수인 종목: "
-                    + ", ".join(f"{p} {n}개" for p, n in bad.items() if n) + ")"]
+                    + ", ".join(f"{p} {fmt_count(n, '개')}" for p, n in bad.items() if n) + ")"]
     totals = {q["period"]: sum(h["value_usd"] for h in q["holdings"]) for q in (old, new)}
     zero = [p for p, t in totals.items() if t <= 0]
     if zero:
