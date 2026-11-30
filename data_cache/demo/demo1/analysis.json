@@ -1,0 +1,37 @@
+{
+ "fingerprint": "b2647b02930e5a0bc7b02356350441a2b4ff679456aa5b2a6bf5029254abc858",
+ "result": {
+  "manager_id": "demo1",
+  "signals": [],
+  "debate_required": false,
+  "stated_strategy": "평균 이상 수익 성장이 기대되는 기업과 차익거래, 옵션 거래에 투자합니다.",
+  "stated_strategy_evidence": [
+   {
+    "source": "Form ADV Part 2A Item 8",
+    "url": "https://files.adviserinfo.sec.gov/IAPD/Content/Common/crd_iapd_Brochure.aspx?BRCHR_VRSN_ID=1034720",
+    "as_of": "2026-03-31",
+    "page": 6,
+    "quote": "Client accounts focus on capital growth wherein the Adviser attempts to select securities of a company whose earnings the Adviser expects to grow at an above-average rate compared to the company's spe"
+   },
+   {
+    "source": "Form ADV Part 2A Item 8",
+    "url": "https://files.adviserinfo.sec.gov/IAPD/Content/Common/crd_iapd_Brochure.aspx?BRCHR_VRSN_ID=1034720",
+    "as_of": "2026-03-31",
+    "page": 6,
+    "quote": "The Adviser engages in the following types of arbitrage: event- driven arbitrage, merger arbitrage, and capital structure arbitrage."
+   },
+   {
+    "source": "Form ADV Part 2A Item 8",
+    "url": "https://files.adviserinfo.sec.gov/IAPD/Content/Common/crd_iapd_Brochure.aspx?BRCHR_VRSN_ID=1034720",
+    "as_of": "2026-03-31",
+    "page": 6,
+    "quote": "The Adviser engages or may engage in the following types of option trading: buying calls and puts, covered calls."
+   }
+  ],
+  "data_checks": [],
+  "unavailable": [
+   "규모 지표: 시가총액 확인 비율 81.9%",
+   "업종 비중 변화: 전체 13F 운용사 기준값 없음"
+  ]
+ }
+}

@@ -258,3 +258,35 @@ def test_analyze_validates_and_uses_cache(tmp_path, monkeypatch):
 
     monkeypatch.setattr(A, "build", lambda d: (_ for _ in ()).throw(AssertionError("저장본을 써야 함")))
     assert A.analyze(d, {}) == r
+
+
+def test_strategy_search_hits_widened_and_curly_quotes(monkeypatch):
+    body = ("Intro text. " * 200 + "\nBCM\u2019s approach is primarily one of fundamental\nanalysis in evaluating securities. "
+            "We look for small, exceptional growth companies.")
+    adv = {"filed_date": "2026-03-30", "url": "u", "items": {"8": body}, "pages": {"8": 8}}
+    hit = {"source": "Form ADV Part 2A Item 8", "url": "u", "as_of": "x", "page": 8,
+           "quote": "BCM\u2019s approach is primarily one of fundamental"}
+    seen = {}
+    monkeypatch.setattr(ST, "_search", lambda mid: [hit])
+
+    def fake(role, system, user, json_keys):
+        seen["user"] = user
+        return {"quotes": ["BCM's approach is primarily one of fundamental analysis in evaluating securities."],
+                "summary": "기본적 분석 중심"}
+    monkeypatch.setattr(ST, "call_llm", fake)
+    s, ev, un = ST.stated_strategy(data(adv2a_new=adv))
+    assert "small, exceptional growth companies" in seen["user"]        # 앞뒤 문맥까지 넘김
+    assert s == "기본적 분석 중심" and len(ev) == 1 and un == []
+
+
+def test_strategy_tiny_search_hit_falls_back_to_item8(monkeypatch):
+    adv = {"filed_date": "d", "url": "u", "items": {"8": "Heading\n" + ITEM8}, "pages": {"8": 8}}
+    monkeypatch.setattr(ST, "_search", lambda mid: [{"source": "Form ADV Part 2A Item 8", "quote": "Strategy."}])
+    seen = {}
+
+    def fake(role, system, user, json_keys):
+        seen["user"] = user
+        return {"quotes": [], "summary": "x"}
+    monkeypatch.setattr(ST, "call_llm", fake)
+    ST.stated_strategy(data(adv2a_new=adv))
+    assert "durable competitive advantages" in seen["user"]
