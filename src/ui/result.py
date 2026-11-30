@@ -9,6 +9,17 @@ from src.report.format import fmt_change_pp, fmt_count, fmt_usd, unknown_numbers
 from src.report.pdf import render_pdf
 
 
+# 원문 대조(Data verify_report: 리포트 숫자·인용을 수집한 공시 원문과 대조)가 실제로 동작하는가. 지금은 항상 '통과'를
+# 돌려주는 가짜다(src/analysis/verify.py, handoff xfail test_unsourced_number_fails_verification). Data 가 구현하면
+# tests/ui/test_app.py::test_source_check_flag_follows_the_data_verifier 가 깨진다 → 그때 True 로 바꾼다.
+# 그 전에는 화면이 확인한 범위만 밝히고 '검증 통과'와 최종 PDF 를 주지 않는다 (12/01 재검수: 화면 숫자 검사는 한글 금액
+# 표기·직전/최신이 뒤바뀐 금액을 못 보는데 '검증 통과'였다).
+SOURCE_CHECK_READY = False
+SCREEN_ONLY = ("화면 확인만 통과(원문 대조 전): 분석·토론·리포트가 이 운용사 것이고, 핵심 공시가 다 있고, 출처는 모두 이 운용사의 "
+               "SEC 공시이며, 리포트의 숫자 표기($·%·%p·배·명)는 모두 신호 값에 있습니다. 한글 금액 표기와 금액의 방향(직전 → 최신)은 "
+               "화면이 확인하지 못하고, 숫자·인용의 원문 대조는 아직이라 최종 검증 표시와 PDF 를 보류합니다.")
+
+
 def progress_line(step: str, s: dict) -> str | None:
     """stream_run 의 한 단계 → 진행 상황 한 줄 (B5 표). 'done' 은 줄을 만들지 않는다."""
     if s["status"] == "failed" and s["notices"]:
@@ -37,7 +48,8 @@ def progress_line(step: str, s: dict) -> str | None:
         if s["status"] == "running":   # 검증 실패 → 분석·토론 재수행 중(실제 모드). 아직 결과가 아니라 verdict 를 쓰지 않는다
             rerun = [n for n in s["notices"] if n.startswith("검증 실패 →")]
             return rerun[-1] if rerun else "검증 실패 → 다시 실행"
-        return verdict(s)[1]           # 결과 표시·다운로드와 같은 기준
+        kind, message = verdict(s)     # 결과 표시·다운로드와 같은 기준
+        return "화면 확인만 통과 (원문 대조 전 → 최종 PDF 보류)" if message == SCREEN_ONLY else message
     return None
 
 
@@ -176,7 +188,10 @@ def verdict(s: dict) -> tuple[str, str]:
     if not v["passed"]:
         return "warning", (f"검증 실패: 문장 {fmt_count(len(s['removed_sentences']), '개')}를 리포트에서 뺐습니다."
                            " 검증을 통과하지 못한 리포트라 PDF 를 내려받지 않습니다.")
-    return "success", "검증 통과 — 출처는 모두 이 운용사의 SEC 공시이고, 리포트의 숫자는 모두 계산된 신호 값과 같습니다."
+    if not SOURCE_CHECK_READY:
+        return "info", SCREEN_ONLY
+    return "success", ("검증 통과 — 숫자·인용의 원문 대조(Data)와 화면 확인(운용사·핵심 공시·출처·근거·숫자 표기)을 "
+                       "모두 통과했습니다.")
 
 
 def pdf_file(s: dict) -> tuple[bytes | None, str, str | None]:
@@ -188,6 +203,8 @@ def pdf_file(s: dict) -> tuple[bytes | None, str, str | None]:
         return None, name, "새 공시가 없어 리포트·PDF 를 만들지 않았습니다. 확인한 공시는 위 목록에 있습니다."
     if s["status"] != "done" or not s.get("draft"):
         return None, name, "리포트가 만들어지지 않아 PDF 가 없습니다."
+    if message == SCREEN_ONLY:
+        return None, name, "숫자·인용의 원문 대조 전이라 최종 PDF 를 보류합니다."
     if kind != "success":
         return None, name, message
     removed = s.get("removed_sentences") or []

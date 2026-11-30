@@ -43,6 +43,12 @@ def _own_results(monkeypatch):
     monkeypatch.setattr(G, "run_debate", lambda a, data, demo: {**sample("debate"), "manager_id": data["manager_id"]})
 
 
+def _source_checked(monkeypatch):
+    """원문 대조(Data verify_report)가 실제로 동작한다고 둔다 — '검증 통과'·최종 PDF 경로를 시험할 때만."""
+    import src.ui.result as R
+    monkeypatch.setattr(R, "SOURCE_CHECK_READY", True)
+
+
 def _sample_results(monkeypatch):
     """분석·토론을 계약 샘플(demo1, 가짜 출처)로 고정한다. 다른 파트 실제 함수가 합쳐져도 가짜 출처 경우를 계속 시험한다
     (#25 로 Data analyze 가 실제 값을 내면서 Akre 저장본은 더는 샘플이 아니다)."""
@@ -67,18 +73,29 @@ def test_sample_results_are_not_verified_and_cannot_be_downloaded(monkeypatch, m
     assert at.subheader[0].value == f"결과: {NAMES[mid]}" and len(at.get("download_button")) == 0
 
 
-def test_akre_real_analysis_is_verified_and_downloads():
-    # #25 이후 Akre(demo1) 실제 경로: 신호 0건 → 토론 없음 → 유지 → 검증 통과 → PDF
+def test_akre_passes_screen_checks_but_pdf_waits_for_source_check():
+    # 12/01 재검수: 화면 숫자 검사는 한글 금액·뒤바뀐 금액을 못 보는데 '검증 통과'였다 → 확인한 범위만 밝히고,
+    # 원문 대조(Data)가 확인되기 전에는 '검증 통과'와 최종 PDF 를 보류한다
     at = _run(NAMES["demo1"])
     assert not at.exception
     res = at.session_state["result"]
     s = res["state"]
     assert s["analysis"]["manager_id"] == "demo1" and s["analysis"]["signals"] == []
-    assert s["analysis"]["debate_required"] is False
     assert s["debate"]["manager_id"] == "demo1" and s["debate"]["held"] is False
-    assert s["debate"]["recommendation"] == "maintain"
+    assert not at.success and not at.warning and any("원문 대조 전" in i.value for i in at.info)
+    assert not any("검증 통과" in line for line in res["lines"])
+    assert res["pdf"] is None and len(at.get("download_button")) == 0 and "원문 대조" in res["pdf_error"]
+    assert "### 권고 (미검증): 유지" in [m.value for m in at.markdown]
+
+
+def test_akre_downloads_once_source_check_is_confirmed(monkeypatch):
+    # #25 이후 Akre(demo1) 실제 경로: 신호 0건 → 토론 없음 → 유지 → (원문 대조 확인 시) 검증 통과 → PDF
+    _source_checked(monkeypatch)
+    at = _run(NAMES["demo1"])
+    res = at.session_state["result"]
+    s = res["state"]
     assert any(x.value.startswith("검증 통과") for x in at.success) and not at.warning
-    assert any(line.startswith("검증 통과") and "숫자" in line for line in res["lines"])   # 무엇을 확인했는지 밝힌다
+    assert any(line.startswith("검증 통과") and "원문 대조" in line for line in res["lines"])   # 무엇을 확인했는지 밝힌다
     assert len(at.get("download_button")) == 1 and res["pdf_name"] == f"mangru_demo1_{s['draft']['as_of']}.pdf"
     assert NAMES["demo1"] in _pdf_text(res["pdf"]).splitlines()[0]   # PDF 제목 = 고른 운용사
     at.run()                                                         # 버튼 없이 다시 그려도 다운로드가 남는다
@@ -87,6 +104,7 @@ def test_akre_real_analysis_is_verified_and_downloads():
 
 def test_own_results_download_and_pdf_names_the_same_manager(monkeypatch):
     _own_results(monkeypatch)
+    _source_checked(monkeypatch)
     at = _run(NAMES["demo2"])
     res = at.session_state["result"]
     assert any(x.value.startswith("검증 통과") for x in at.success) and any(l.startswith("검증 통과") for l in res["lines"])
@@ -208,8 +226,8 @@ def test_verify_rerun_progress_line_is_not_a_final_failure():
                notices=["검증 실패 → analyze부터 재수행 1/2"])
     assert progress_line("verify", s) == "검증 실패 → analyze부터 재수행 1/2"
     assert progress_line("verify", {**s, "notices": []}) == "검증 실패 → 다시 실행"
-    assert progress_line("verify", _state()) == verdict(_state())[1]                  # 끝난 뒤에는 결과와 같은 기준
-    assert verdict(_state())[1].startswith("검증 통과")
+    assert "원문 대조 전" in verdict(_state())[1]                                     # 끝난 뒤에는 결과와 같은 기준
+    assert progress_line("verify", _state()) == "화면 확인만 통과 (원문 대조 전 → 최종 PDF 보류)"
 
 
 def test_mismatch_is_detected_from_state():
@@ -235,6 +253,7 @@ def test_altered_sample_with_fake_sources_is_not_verified(monkeypatch):
 
 def test_missing_verify_or_unsourced_fact_is_not_verified(monkeypatch):
     _own_results(monkeypatch)
+    _source_checked(monkeypatch)
     s = _demo_state("demo2")
     assert verdict(s)[0] == "success"                                  # 기준을 모두 채운 상태
     assert verdict({**s, "verify": None})[0] == "warning" and pdf_file({**s, "verify": None})[0] is None
@@ -367,6 +386,7 @@ def test_recommendation_headline_is_marked_unverified_unless_verified(monkeypatc
     assert "### 권고 (미검증): 조건부 유지" in [m.value for m in at.markdown]
     monkeypatch.undo()
     _own_results(monkeypatch)
+    _source_checked(monkeypatch)
     at = _run(NAMES["demo2"])
     assert "### 권고: 조건부 유지" in [m.value for m in at.markdown]
 
@@ -471,9 +491,43 @@ def test_prior_brochure_is_needed_only_for_a_brochure_in_scope():
     assert missing_core(a) == []
 
 
+@pytest.mark.parametrize("text", ["운용자산이 1조 2천억 달러로 늘었다",          # 한글 금액 표기(숫자 검사 대상이 아님)
+                                  "운용자산이 $7.8B 에서 $12B 로 늘었다"])      # 직전·최신 금액이 뒤바뀜(값은 신호에 있음)
+def test_screen_check_does_not_claim_what_it_cannot_see(monkeypatch, text):
+    # 12/01 재검수: 이런 문장도 화면 숫자 검사를 통과하는데 '검증 통과 — 숫자는 모두 신호 값과 같다'고 표시했다
+    _own_results(monkeypatch)
+    real = G.draft_report
+
+    def with_sentence(state, today=None):
+        d = real(state, today)
+        p = state["data"]["adv1_new"]
+        ev = {"source": "Form ADV Part 1A", "url": p["url"], "as_of": p["filed_date"], "page": None, "quote": None}
+        d["sentences"].append({"section": "changes", "text": text, "kind": "fact", "signal_ids": [], "evidence": [ev]})
+        return d
+    monkeypatch.setattr(G, "draft_report", with_sentence)
+    s = _demo_state("demo2")
+    kind, message = verdict(s)
+    assert kind == "info" and "검증 통과" not in message and pdf_file(s)[0] is None
+    assert "한글 금액" in message and "방향" in message                 # 확인하지 못하는 범위를 밝힌다
+
+
+def test_source_check_flag_follows_the_data_verifier():
+    # 원문 대조가 실제로 동작하면(근거 없는 숫자 문장을 떨어뜨리면) 그때만 '검증 통과'·최종 PDF 를 연다.
+    # Data 가 verify_report 를 구현하면 이 테스트가 깨진다 → SOURCE_CHECK_READY 를 True 로 바꾸고 handoff xfail 을 지운다
+    from src.analysis.verify import verify_report
+    import src.ui.result as R
+    st = _demo_state("demo1")
+    draft = copy.deepcopy(st["draft"])
+    draft["sentences"].append({"section": "changes", "text": "운용자산이 $999B 로 늘었다", "kind": "fact",
+                               "signal_ids": [], "evidence": []})
+    works = not verify_report(draft, st["analysis"], st["debate"], st["data"])["passed"]
+    assert R.SOURCE_CHECK_READY == works
+
+
 def test_pdf_lists_removed_sentence_count_not_text(monkeypatch):
     # PDF 하단에 검증에서 지운 문장 원문이 다시 실렸다(PM render_pdf, xfail) → 화면이 만드는 PDF 에는 건수만 넘긴다
     _own_results(monkeypatch)
+    _source_checked(monkeypatch)
     monkeypatch.setattr(G, "verify_report", lambda *a: {"passed": True, "failed_step": None, "mismatches": [],
                                                         "unsupported_idx": [1], "uncited_signals": []})
     at = _run(NAMES["demo2"])
