@@ -112,6 +112,28 @@ def test_demo_file_for_another_manager_is_rejected(fake, tmp_path, monkeypatch):
         C.load_demo("demo2")
 
 
+def test_demo_file_records_and_checks_its_baseline(fake, tmp_path, monkeypatch):
+    # Codex 12/01: 설정의 직전 점검일만 2025-12-31 로 바꾸면 06-30 기준 저장본으로 '2025-12-31 이후 새 공시 없음'과
+    # 2026-03-31 공시가 함께 나왔다 → 저장본에 만든 기준일을 적고, 읽을 때 설정과 다르면 쓰지 않는다
+    monkeypatch.setattr(C, "DEMO_DIR", tmp_path)
+    saved = json.loads(open(C.save_demo(C.collect_live("demo3")), encoding="utf-8").read())
+    assert saved["last_check_date"] == "2026-06-30" and saved["fingerprint"] is None
+    assert C.load_demo("demo3")["manager_id"] == "demo3"
+    monkeypatch.setitem(C.DEMO_MANAGERS["demo3"], "last_check_date", "2025-12-31")
+    with pytest.raises(ValueError, match="2026-06-30.*2025-12-31"):
+        C.load_demo("demo3")
+    (tmp_path / "demo2").mkdir()
+    (tmp_path / "demo2" / "manager_data.json").write_text(
+        json.dumps({"fingerprint": None, "result": C.collect_live("demo2")}), encoding="utf-8")
+    with pytest.raises(ValueError, match="기록 없음"):                      # 기준일을 모르는 저장본도 쓰지 않는다
+        C.load_demo("demo2")
+
+
+def test_committed_demo_files_match_configured_baseline():
+    for mid in C.DEMO_MANAGERS:
+        assert C.load_demo(mid)["manager_id"] == mid
+
+
 # ---------- 그래프 호출부: 실제 수집 결과가 상태에 들어가는가 ----------
 def test_graph_live_mode_calls_collect_adv1_for_selected_manager(fake):
     calls, _ = fake

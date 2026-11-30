@@ -96,10 +96,13 @@ def collect_live(manager_id: str) -> ManagerData:
 
 
 def save_demo(data: ManagerData) -> str:
-    """데모 저장본 쓰기. 형식은 CONTRACT A9 ({"fingerprint", "result"}, manager_data 는 입력이 없어 fingerprint=None)."""
+    """데모 저장본 쓰기. 형식은 CONTRACT A9 ({"fingerprint", "result"}, manager_data 는 입력이 없어 fingerprint=None).
+    만들 때 쓴 직전 점검일(last_check_date)을 result 밖에 함께 적는다 — 새 공시 여부·임원·문구 비교가 모두 이 날짜 기준이라
+    설정이 바뀐 뒤 옛 저장본을 쓰면 결과가 틀린다(Codex 12/01). result 밖이라 Data 분석 저장본 fingerprint 는 그대로다."""
     path = DEMO_DIR / data["manager_id"] / DEMO_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"fingerprint": None, "result": data}, ensure_ascii=False, indent=1), encoding="utf-8")
+    saved = {"fingerprint": None, "last_check_date": DEMO_MANAGERS[data["manager_id"]]["last_check_date"], "result": data}
+    path.write_text(json.dumps(saved, ensure_ascii=False, indent=1), encoding="utf-8")
     return str(path)
 
 
@@ -107,9 +110,14 @@ def load_demo(manager_id: str) -> ManagerData:
     path = DEMO_DIR / manager_id / DEMO_FILE
     if not path.exists():
         raise FileNotFoundError(f"데모 저장본 없음: {path} (python -m src.collect {manager_id} --live 로 만든다)")
-    data = json.loads(path.read_text(encoding="utf-8"))["result"]
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    data = saved["result"]
     if data.get("manager_id") != manager_id:   # 다른 운용사 저장본을 잘못 넣었으면 그대로 쓰지 않는다
         raise ValueError(f"데모 저장본의 운용사가 다름: {path} 안은 {data.get('manager_id')!r}")
+    want, got = DEMO_MANAGERS[manager_id]["last_check_date"], saved.get("last_check_date", "기록 없음")
+    if got != want:   # 다른 기준일로 만든 저장본: 새 공시 여부·변경 비교가 지금 설정과 맞지 않는다 (Codex 12/01)
+        raise ValueError(f"데모 저장본의 직전 점검일({got})이 설정({want})과 다름: {path} "
+                         f"→ python -m src.collect {manager_id} --live 로 다시 만든다")
     validate(data, ManagerData)
     return data
 

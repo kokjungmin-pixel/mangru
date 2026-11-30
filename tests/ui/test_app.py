@@ -123,6 +123,17 @@ def test_warburg_early_exit_shows_checked_filings_with_sources():
     assert "#### 확인한 공시" in [m.value for m in at.markdown]
 
 
+def test_baseline_changed_without_new_saved_file_stops_instead_of_early_exit(monkeypatch):
+    # Codex 12/01: 설정만 2025-12-31 로 바꾸면 '2025-12-31 이후 새 공시 없음'과 2026-03-31 공시가 함께 나왔다
+    from src.config import DEMO_MANAGERS
+    monkeypatch.setitem(DEMO_MANAGERS["demo3"], "last_check_date", "2025-12-31")
+    at = _run(NAMES["demo3"])
+    s = at.session_state["result"]["state"]
+    assert s["status"] == "failed" and not at.info and "#### 확인한 공시" not in [m.value for m in at.markdown]
+    assert any("2026-06-30" in e.value and "2025-12-31" in e.value for e in at.error)
+    assert len(at.get("download_button")) == 0
+
+
 def test_early_exit_view_for_13f_manager_and_missing_filing():
     from src.ui.result import early_exit_view
     data = sample("manager_data")
