@@ -354,3 +354,16 @@ def test_iapd_shape_check_needs_the_fields_we_use():
            wrap({"brochures": {"brochuredetails": "x"}}), wrap("not json"), wrap([1]),
            {"hits": {"hits": []}}, {"hits": []}, [], None]
     assert [form_adv._ia_ok(b) for b in bad] == [False] * len(bad)
+
+
+def test_iapd_dates_and_brochure_ids_must_be_real():
+    # 12/01 재검수: 없는 날짜(02/30)·형식이 아닌 브로셔 ID 도 통과해 정상 저장본을 덮어썼다 → 수집기의 날짜 해석(_mdy)으로 본다
+    wrap = lambda ia: {"hits": {"hits": [{"_source": {"iacontent": json.dumps(ia)}}]}}
+    one = {"brochureVersionID": 1051519, "brochureName": "B", "dateSubmitted": "7/13/2026"}
+    assert form_adv._ia_part1_ok(wrap({"basicInformation": {"advFilingDate": "07/13/2026"}}))
+    assert form_adv._ia_2a_ok(wrap({"brochures": {"brochuredetails": [one, {**one, "brochureVersionID": "1034720"}]}}))
+    for bad in ("02/30/2026", "13/45/2026", "pending", "2026-07-13"):
+        assert not form_adv._ia_part1_ok(wrap({"basicInformation": {"advFilingDate": bad}})), bad
+        assert not form_adv._ia_2a_ok(wrap({"brochures": {"brochuredetails": [{**one, "dateSubmitted": bad}]}})), bad
+    for bad_id in ("pending", "", True, 1.5):
+        assert not form_adv._ia_2a_ok(wrap({"brochures": {"brochuredetails": [{**one, "brochureVersionID": bad_id}]}})), bad_id

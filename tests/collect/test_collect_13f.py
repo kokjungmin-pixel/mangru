@@ -33,12 +33,12 @@ def _web():
         "form":            ["13F-HR",     "13F-HR/A",   "13F-HR",     "13F-NT",     "13F-HR",     "10-K"],
         "reportDate":      ["2024-06-30", "2024-03-31", "2024-03-31", "2023-12-31", "2023-12-31", ""],
         "filingDate":      ["2024-08-14", "2024-05-23", "2024-05-13", "2024-02-14", "2024-02-14", "2024-03-01"],
-        "accessionNumber": ["a-24-3",     "a-24-2",     "a-24-1",     "a-24-0",     "a-23-9",     "x"],
+        "accessionNumber": ["0001112520-24-000003",     "0001112520-24-000002",     "0001112520-24-000001",     "0001112520-24-000000",     "0001112520-23-000009",     "x"],
     }}}}
     a, b = _row("AAA INC", "000000AA1", 1000, 10), _row("BBB CORP", "000000BB2", 3000, 30)
-    _filing(web, "a-24-1", _cover_n(None, 1), _table(a))
-    _filing(web, "a-24-2", _cover_n("NEW HOLDINGS", 2), _table(a, b), xml_name="inftable3.xml")  # 원본 재기재 + 1종목
-    _filing(web, "a-24-3", _cover_n(None, 2), _table(a, b))
+    _filing(web, "0001112520-24-000001", _cover_n(None, 1), _table(a))
+    _filing(web, "0001112520-24-000002", _cover_n("NEW HOLDINGS", 2), _table(a, b), xml_name="inftable3.xml")  # 원본 재기재 + 1종목
+    _filing(web, "0001112520-24-000003", _cover_n(None, 2), _table(a, b))
     return web
 
 
@@ -56,8 +56,8 @@ def test_picks_latest_quarters_and_builds_quarter_holdings(monkeypatch):
     (quarters, notes, unavailable, listed), calls = _run(monkeypatch, _web())
     assert [q["period"] for q in quarters] == ["2024Q1", "2024Q2"]          # 오래된 → 최신, 13F-NT·10-K 제외
     q1 = quarters[0]
-    assert (q1["report_date"], q1["filed_date"], q1["accession"]) == ("2024-03-31", "2024-05-13", "a-24-1")
-    assert q1["url"] == _folder("a-24-1") + "/"
+    assert (q1["report_date"], q1["filed_date"], q1["accession"]) == ("2024-03-31", "2024-05-13", "0001112520-24-000001")
+    assert q1["url"] == _folder("0001112520-24-000001") + "/"
     assert [h["cusip"] for h in q1["holdings"]] == ["000000AA1", "000000BB2"]
     assert q1["holdings"][0]["value_usd"] == 1000.0                         # 2023-01-03 이후 제출 → 달러 그대로
     assert q1["holdings"][0]["ticker"] == "AAA" and q1["holdings"][0]["sic"] == "3571"
@@ -72,7 +72,7 @@ def test_picks_latest_quarters_and_builds_quarter_holdings(monkeypatch):
 
 def test_quarter_with_unreachable_filing_is_unavailable(monkeypatch):
     web = _web()
-    del web[_folder("a-24-3") + "/index.json"]
+    del web[_folder("0001112520-24-000003") + "/index.json"]
     (quarters, notes, unavailable, listed), _ = _run(monkeypatch, web)
     assert [q["period"] for q in quarters] == ["2024Q1"]
     assert any("2024Q2" in s for s in unavailable)
@@ -88,7 +88,7 @@ def test_no_submissions_is_unavailable_and_fewer_quarters_noted(monkeypatch):
 
 def test_missing_original_with_only_new_holdings_is_unavailable(monkeypatch):
     web = _web()
-    del web[_folder("a-24-1") + "/index.json"]                 # 2024Q1 원본을 못 받음, 정정본만 받음
+    del web[_folder("0001112520-24-000001") + "/index.json"]                 # 2024Q1 원본을 못 받음, 정정본만 받음
     (quarters, _, unavailable, listed), _ = _run(monkeypatch, web)
     assert [q["period"] for q in quarters] == ["2024Q2"]
     assert any("2024Q1" in s and "원본" in s for s in unavailable)
@@ -96,45 +96,45 @@ def test_missing_original_with_only_new_holdings_is_unavailable(monkeypatch):
 
 def test_unreachable_info_table_drops_filing(monkeypatch):
     web = _web()
-    del web[_folder("a-24-3") + "/infotable.xml"]               # 표지는 받았는데 정보표를 못 받음
+    del web[_folder("0001112520-24-000003") + "/infotable.xml"]               # 표지는 받았는데 정보표를 못 받음
     (quarters, notes, unavailable, _), _ = _run(monkeypatch, web)
     assert [q["period"] for q in quarters] == ["2024Q1"]
     assert any("2024Q2" in s for s in unavailable)
-    assert any("a-24-3" in s and "정보표" in s for s in notes)
+    assert any("0001112520-24-000003" in s and "정보표" in s for s in notes)
 
 
 def test_missing_amendment_makes_quarter_unavailable(monkeypatch):
     web = _web()
-    del web[_folder("a-24-2") + "/index.json"]                 # 2024Q1 원본은 받았는데 정정본을 못 받음
+    del web[_folder("0001112520-24-000002") + "/index.json"]                 # 2024Q1 원본은 받았는데 정정본을 못 받음
     (quarters, _, unavailable, listed), _ = _run(monkeypatch, web)
     assert [q["period"] for q in quarters] == ["2024Q2"]       # 원본만으로 만들지 않는다
-    assert any("2024Q1" in s and "a-24-2" in s for s in unavailable)
+    assert any("2024Q1" in s and "0001112520-24-000002" in s for s in unavailable)
 
 
 def test_bad_number_in_info_table_isolates_that_quarter(monkeypatch):
     # Codex 재검수: 비숫자 금액 한 건이 예외로 수집 전체(ADV 까지)를 멈췄다 → 그 분기만 확인 불가
     web = _web()
-    _filing(web, "a-24-3", _cover_n(None, 1), _table(_row("AAA INC", "000000AA1", "NaN", 10)))
+    _filing(web, "0001112520-24-000003", _cover_n(None, 1), _table(_row("AAA INC", "000000AA1", "NaN", 10)))
     (quarters, notes, unavailable, listed), _ = _run(monkeypatch, web)
     assert [q["period"] for q in quarters] == ["2024Q1"] and list(listed)[-1] == "2024Q2"
-    assert any("2024Q2" in u for u in unavailable) and any("a-24-3" in n and "NaN" in n for n in notes)
+    assert any("2024Q2" in u for u in unavailable) and any("0001112520-24-000003" in n and "NaN" in n for n in notes)
 
 
 # ---------- Codex 3차 검수 (2026-11-25) ----------
 def test_cover_row_count_mismatch_makes_quarter_unavailable(monkeypatch):
     web = _web()
-    _filing(web, "a-24-3", _cover_n(None, 3), _table(_row("AAA INC", "000000AA1", 1000, 10),
+    _filing(web, "0001112520-24-000003", _cover_n(None, 3), _table(_row("AAA INC", "000000AA1", 1000, 10),
                                                        _row("BBB CORP", "000000BB2", 3000, 30)))   # 표지 3행, 읽은 2행
     (quarters, notes, unavailable, _), _ = _run(monkeypatch, web)
     assert [q["period"] for q in quarters] == ["2024Q1"] and any("2024Q2" in u for u in unavailable)
-    assert any("a-24-3" in n and "표지 3행" in n and "2행" in n for n in notes)
+    assert any("0001112520-24-000003" in n and "표지 3행" in n and "2행" in n for n in notes)
 
 
 def test_blank_amount_makes_quarter_unavailable(monkeypatch):
     web = _web()
-    _filing(web, "a-24-3", _cover_n(None, 1), _table(_row("AAA INC", "000000AA1", "", 10)))
+    _filing(web, "0001112520-24-000003", _cover_n(None, 1), _table(_row("AAA INC", "000000AA1", "", 10)))
     (quarters, notes, unavailable, _), _ = _run(monkeypatch, web)
-    assert [q["period"] for q in quarters] == ["2024Q1"] and any("a-24-3" in n and "비어" in n for n in notes)
+    assert [q["period"] for q in quarters] == ["2024Q1"] and any("0001112520-24-000003" in n and "비어" in n for n in notes)
 
 
 def test_error_json_list_is_unavailable_not_exception(monkeypatch):
@@ -156,7 +156,7 @@ def test_stale_list_means_latest_unknown(monkeypatch):
 def test_submissions_shape_check_rejects_wrong_types_and_empty_lists():
     # Codex 12/01: filings 가 배열이면 예외, 네 목록이 모두 비면 통과해 정상 저장본을 덮어썼다
     good = {"filings": {"recent": {"form": ["13F-HR"], "reportDate": ["2024-06-30"], "filingDate": ["2024-08-14"],
-                                   "accessionNumber": ["a"]}}}
+                                   "accessionNumber": ["0001112520-24-000003"]}}}
     assert form13f._is_submissions(good) is True
     recent = good["filings"]["recent"]
     bad = [None, [], "x", {"filings": []}, {"filings": [{"recent": {}}]}, {"filings": {"recent": []}},
@@ -169,10 +169,13 @@ def test_submissions_shape_check_rejects_wrong_types_and_empty_lists():
 def test_submissions_13f_rows_need_dates_and_accession():
     # 12/01 재검수: 13F 행의 필수값이 null 이어도 통과해 정상 저장본을 덮어썼다
     recent = {"form": ["13F-HR", "10-K"], "reportDate": ["2024-06-30", ""], "filingDate": ["2024-08-14", "2024-03-01"],
-              "accessionNumber": ["a-24-3", "x"]}
+              "accessionNumber": ["0001112520-24-000003", "x"]}
     assert form13f._is_submissions({"filings": {"recent": recent}}) is True        # 13F 가 아닌 행의 빈 날짜는 괜찮다
     for col, bad in (("reportDate", None), ("reportDate", ""), ("reportDate", "06/30/2024"), ("filingDate", None),
-                     ("accessionNumber", None), ("accessionNumber", " ")):
+                     ("accessionNumber", None), ("accessionNumber", " "),
+                     # 12/01 재검수: 없는 날짜·접수번호 형식이 아닌 값도 통과해 저장본을 덮어썼다
+                     ("reportDate", "2026-02-30"), ("filingDate", "2024-13-01"), ("accessionNumber", "pending"),
+                     ("accessionNumber", "0001112520-24-12")):
         broken = {**recent, col: [bad, recent[col][1]]}
         assert form13f._is_submissions({"filings": {"recent": broken}}) is False, (col, bad)
 

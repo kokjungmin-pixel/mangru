@@ -3,6 +3,7 @@
 """
 import math
 import re
+from datetime import date
 import statistics
 import xml.etree.ElementTree as ET
 
@@ -168,6 +169,18 @@ def _holding(r: dict, e: dict) -> dict:
 
 
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")   # SEC 접수번호 (예: 0001398344-26-018883, verified.md)
+
+
+def _real_date(v) -> bool:
+    """YYYY-MM-DD 이고 실제로 있는 날짜인가 (2026-02-30 은 아니다, 12/01 재검수)."""
+    if not (isinstance(v, str) and _ISO_DATE.fullmatch(v)):
+        return False
+    try:
+        date.fromisoformat(v)
+    except ValueError:
+        return False
+    return True
 
 
 def _is_submissions(d) -> bool:
@@ -181,9 +194,9 @@ def _is_submissions(d) -> bool:
     cols = [recent.get(k) for k in ("form", "reportDate", "filingDate", "accessionNumber")]
     if not (all(isinstance(c, list) for c in cols) and len({len(c) for c in cols}) == 1 and len(cols[0]) > 0):
         return False
-    # 13F 신고 행은 보고 기준일·제출일(YYYY-MM-DD)과 접수번호가 있어야 한다 — 비면 분기가 말없이 빠진다 (12/01 재검수)
-    date = lambda v: isinstance(v, str) and _ISO_DATE.fullmatch(v) is not None
-    return all(date(rep) and date(filed) and isinstance(acc, str) and acc.strip()
+    # 13F 신고 행은 실제로 있는 보고 기준일·제출일(YYYY-MM-DD)과 SEC 형식 접수번호가 있어야 한다 — 아니면 분기가 말없이
+    # 빠지거나 틀린 공시 폴더를 찾는다 (12/01 재검수)
+    return all(_real_date(rep) and _real_date(filed) and isinstance(acc, str) and _ACCESSION.fullmatch(acc) is not None
                for form, rep, filed, acc in zip(*cols) if form in ("13F-HR", "13F-HR/A"))
 
 

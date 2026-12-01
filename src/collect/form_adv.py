@@ -321,14 +321,24 @@ def _ia_dict(d) -> dict | None:
     return ia if isinstance(ia, dict) else None
 
 
-def _text(v) -> bool:
-    return isinstance(v, str) and bool(v.strip())
+def _mdy_ok(v) -> bool:
+    """IAPD 날짜(M/D/YYYY)를 수집기 해석(_mdy)으로 실제로 읽을 수 있는가 (02/30/2026 은 아니다, 12/01 재검수)."""
+    try:
+        _mdy(v)
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return True
+
+
+def _version_id(v) -> bool:
+    """브로셔 버전 ID: 숫자(정수 또는 숫자만 있는 글자). 브로셔 주소에 그대로 들어간다."""
+    return (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, str) and v.isdigit())
 
 
 def _ia_part1_ok(d) -> bool:
     """Part 1 이 쓰는 칸: 기본 정보의 마지막 ADV 제출일(basicInformation.advFilingDate, verified.md 11/15)."""
     basic = (_ia_dict(d) or {}).get("basicInformation")
-    return isinstance(basic, dict) and _text(basic.get("advFilingDate"))
+    return isinstance(basic, dict) and _mdy_ok(basic.get("advFilingDate"))
 
 
 def _ia_2a_ok(d) -> bool:
@@ -336,7 +346,7 @@ def _ia_2a_ok(d) -> bool:
     broch = (_ia_dict(d) or {}).get("brochures")
     details = broch.get("brochuredetails") if isinstance(broch, dict) else None
     return (isinstance(details, list) and len(details) > 0
-            and all(isinstance(b, dict) and b.get("brochureVersionID") is not None and _text(b.get("dateSubmitted"))
+            and all(isinstance(b, dict) and _version_id(b.get("brochureVersionID")) and _mdy_ok(b.get("dateSubmitted"))
                     for b in details))
 
 
