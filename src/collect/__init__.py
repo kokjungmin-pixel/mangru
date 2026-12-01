@@ -7,8 +7,9 @@
 import json
 from datetime import datetime, timezone
 
-from src.collect.compare import compare_holdings, compare_people, compare_text
-from src.collect.form_adv import IAPD_STALE, collect_adv1, collect_adv2a, item2_declares_no_change
+from src.collect.compare import (ITEM2_UNKNOWN, ONE_SIDE_EMPTY, PEOPLE_DUPLICATE, PEOPLE_UNTYPED, compare_holdings,
+                                 compare_people, compare_text)
+from src.collect.form_adv import ADV2A_STALE, IAPD_STALE, collect_adv1, collect_adv2a, item2_declares_no_change
 from src.config import DEMO_DIR, DEMO_MANAGERS
 from src.report.format import fmt_count
 from src.state import ManagerData, Plan
@@ -28,6 +29,22 @@ def _has_new_filing(last_check: str | None, latest: dict[str, str | None]) -> tu
     if missing:   # 받지 못한 공시가 새로 나왔을 수 있으니 조기 종료하지 않는다
         return True, [f"새 공시 여부: 확인 불가 ({', '.join(missing)} 제출일을 받지 못함) → 조기 종료하지 않고 점검"]
     return False, []
+
+
+def comparison_gaps(data: dict) -> list[str]:
+    """수집 기록(unavailable)으로 본, 최신본은 있어도 핵심 비교가 일부만 된 곳 (화면 '판단 보류'용, 12/01 재검수).
+    ① ADV 2A 목록을 오래된 저장본으로 대체(더 늦게 낸 브로셔가 있을 수 있음) ② 임원 일부를 비교하지 못함(한쪽에 빈 직함·
+    지분 코드, 개인·법인 구분 없음, 같은 사람이 여러 번) ③ 이번 점검 대상 브로셔의 Item 2 판정 불가(대상이 아니면 기록이 없다).
+    기록 문구는 compare·form_adv 의 상수와 같다."""
+    un = data.get("unavailable") or []
+    gaps = []
+    if any(u.startswith(ADV2A_STALE) for u in un):
+        gaps.append("ADV 2A 최신본(목록이 최신인지 모름)")
+    if any(u.startswith((PEOPLE_UNTYPED, PEOPLE_DUPLICATE)) or (u.startswith("임원 ") and ONE_SIDE_EMPTY in u) for u in un):
+        gaps.append("임원·소유주 비교 일부(직함·지분 코드·개인/법인 구분이 비었거나 같은 사람이 여러 번 나와 비교하지 못한 사람)")
+    if any(u.startswith(ITEM2_UNKNOWN) for u in un):
+        gaps.append("ADV 2A Item 2 판정(이번 점검 대상 브로셔)")
+    return gaps
 
 
 def collect_live(manager_id: str) -> ManagerData:

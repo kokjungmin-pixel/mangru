@@ -134,6 +134,30 @@ def test_committed_demo_files_match_configured_baseline():
         assert C.load_demo(mid)["manager_id"] == mid
 
 
+def test_comparison_gaps_from_collect_records():
+    # 12/01 재검수: 최신본이 있어도 목록이 오래됐거나 임원 일부를 비교하지 못하면 '핵심 비교가 빠짐'
+    from src.collect.compare import ITEM2_UNKNOWN, ONE_SIDE_EMPTY, PEOPLE_DUPLICATE, PEOPLE_UNTYPED
+    from src.collect.form_adv import ADV2A_STALE
+    gaps = lambda *u: C.comparison_gaps({"unavailable": list(u)})
+    assert gaps() == [] and gaps("ADV 2A 문구 비교: 생략 …", "13F 2026Q3: 확인 불가 (…)") == []
+    assert gaps(f"{ADV2A_STALE} → 더 늦게 낸 브로셔가 있을 수 있음)") == ["ADV 2A 최신본(목록이 최신인지 모름)"]
+    people = ["임원·소유주 비교 일부(직함·지분 코드·개인/법인 구분이 비었거나 같은 사람이 여러 번 나와 비교하지 못한 사람)"]
+    assert gaps(f"임원 KIM, A 직함: {ONE_SIDE_EMPTY}: 직전 '빈 값', 최신 'CEO')") == people
+    assert gaps(f"{PEOPLE_UNTYPED}: KIM, A") == people and gaps(f"{PEOPLE_DUPLICATE}: KIM, A") == people
+    assert gaps(ITEM2_UNKNOWN) == ["ADV 2A Item 2 판정(이번 점검 대상 브로셔)"]
+    for mid in C.DEMO_MANAGERS:                                         # 데모 저장본에는 빠진 비교가 없다
+        assert C.comparison_gaps(C.load_demo(mid)) == []
+
+
+def test_records_use_the_shared_markers(fake, monkeypatch):
+    # 기록 문구와 판정이 어긋나지 않게: 실제 비교 함수가 남기는 기록을 comparison_gaps 가 알아본다
+    from src.collect.compare import compare_people
+    new, old = _adv1("2026-07-13", "KIM, A"), _adv1("2026-03-31", "KIM, A")
+    old["people"][0]["title"] = ""
+    _, unavailable = compare_people(new, old, "2026-06-30")
+    assert C.comparison_gaps({"unavailable": unavailable})
+
+
 # ---------- 그래프 호출부: 실제 수집 결과가 상태에 들어가는가 ----------
 def test_graph_live_mode_calls_collect_adv1_for_selected_manager(fake):
     calls, _ = fake

@@ -2,6 +2,7 @@
 Streamlit 없이 테스트할 수 있게 app.py 와 나눴다."""
 import re
 
+from src.collect import comparison_gaps
 from src.config import DEMO_MANAGERS
 from src.graph import initial_state, stream_run
 from src.llm import is_mock
@@ -15,7 +16,7 @@ from src.report.pdf import render_pdf
 # 그 전에는 화면이 확인한 범위만 밝히고 '검증 통과'와 최종 PDF 를 주지 않는다 (12/01 재검수: 화면 숫자 검사는 한글 금액
 # 표기·직전/최신이 뒤바뀐 금액을 못 보는데 '검증 통과'였다).
 SOURCE_CHECK_READY = False
-SCREEN_ONLY = ("화면 확인만 통과(원문 대조 전): 분석·토론·리포트가 이 운용사 것이고, 핵심 공시가 다 있고, 출처는 모두 이 운용사의 "
+SCREEN_ONLY = ("화면 확인만 통과(원문 대조 전): 분석·토론·리포트가 이 운용사 것이고, 핵심 공시·비교가 빠짐없고, 출처는 모두 이 운용사의 "
                "SEC 공시이며, 리포트의 숫자 표기($·%·%p·배·명)는 모두 신호 값에 있습니다. 한글 금액 표기와 금액의 방향(직전 → 최신)은 "
                "화면이 확인하지 못하고, 숫자·인용의 원문 대조는 아직이라 최종 검증 표시와 PDF 를 보류합니다.")
 
@@ -108,7 +109,7 @@ def missing_core(s: dict) -> list[str]:
             out.append("ADV 2A 직전본(문구 비교)")
         elif "8" not in (new2.get("items") or {}) or "8" not in (old2.get("items") or {}):
             out.append("ADV 2A Item 8(문구 비교)")
-    return out
+    return out + comparison_gaps(d)   # 최신본은 있어도 목록이 오래됐거나 일부만 비교한 곳 (12/01 재검수)
 
 
 def _brochure_in_scope(s: dict, new2: dict) -> bool:
@@ -171,8 +172,8 @@ def verdict(s: dict) -> tuple[str, str]:
                            f"(가짜 샘플).{no_pdf}")
     missing = missing_core(s)
     if missing:   # 받지 못한 공시의 변화는 판단하지 않았다 → '변화 없음'으로 보이면 안 된다
-        return "warning", (f"핵심 공시를 받지 못해({', '.join(missing)}) 점검이 완전하지 않습니다. "
-                           f"받지 못한 공시의 변화는 판단하지 않았습니다.{no_pdf}")
+        return "warning", (f"핵심 공시·비교가 빠져({', '.join(missing)}) 점검이 완전하지 않습니다. "
+                           f"빠진 비교의 변화는 판단하지 않았습니다.{no_pdf}")
     failed = debate_failed(s)
     if failed:
         return "warning", f"토론이 필요한 변화가 있었지만 토론을 완료하지 못했습니다({failed}).{no_pdf}"
@@ -328,10 +329,13 @@ def _withhold(s: dict, view: dict) -> dict:
         if failed := debate_failed(s):
             w["debate"] = f"토론을 완료하지 못했습니다({failed}). 담당자 확인이 필요합니다."
         if missing := missing_core(s):
+            # 빠진 비교에 다른 변화가 있을 수 있어 권고·선택지는 신호가 있어도 '판단 보류' (12/01 재검수)
+            w.update(dict.fromkeys(("recommendation", "options"),
+                                   f"판단 보류: 빠진 핵심 비교({', '.join(missing)})가 있어 권고를 내지 않습니다."))
             if view["signals"]:
-                view["note"] = f"받지 못한 공시({', '.join(missing)})의 변화는 판단하지 않았습니다."
+                view["note"] = f"빠진 핵심 비교({', '.join(missing)})의 변화는 판단하지 않았습니다."
             else:
-                w.update(dict.fromkeys(AREAS, f"판단 보류: 받지 못한 공시({', '.join(missing)})가 있어 "
+                w.update(dict.fromkeys(AREAS, f"판단 보류: 빠진 핵심 비교({', '.join(missing)})가 있어 "
                                               "'특이 변화 없음'으로 볼 수 없습니다."))
     if "changes" in w:
         view["signals"], view["other_changes"] = [], []

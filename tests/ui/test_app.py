@@ -489,6 +489,54 @@ def test_missing_prior_adv1_is_a_missing_comparison(monkeypatch):
     assert not any(v.startswith("특이 변화 없음") for v in shown) and any("판단 보류" in v for v in shown)
 
 
+def _akre_with(monkeypatch, change):
+    real = G.collect
+
+    def collect(plan, demo):
+        d = copy.deepcopy(real(plan, demo))
+        change(d)
+        return d
+    monkeypatch.setattr(G, "collect", collect)
+
+
+def test_stale_brochure_list_or_blank_titles_hold_the_recommendation(monkeypatch):
+    # 12/01 재검수: ADV 2A 목록을 오래된 저장본으로 대체했거나, 명단은 있어도 비교할 직함이 비어 '확인 불가'가 기록됐는데
+    # 화면은 '핵심 공시가 다 있음'과 '특이 변화 없음 → 유지'였다(원문 대조가 켜지면 검증 통과·PDF)
+    from src.collect.compare import compare_people
+    from src.collect.form_adv import ADV2A_STALE
+    _source_checked(monkeypatch)
+
+    def stale(d):
+        d["unavailable"] = d["unavailable"] + [f"{ADV2A_STALE} → 더 늦게 낸 브로셔가 있을 수 있음)"]
+
+    def blank_title(d):
+        d["adv1_old"]["people"][0]["title"] = ""
+        rows, unavailable = compare_people(d["adv1_new"], d["adv1_old"], "2026-06-30")   # 수집기 비교 그대로
+        d.update(person_changes=rows, unavailable=d["unavailable"] + unavailable)
+    for change, word in ((stale, "목록이 최신인지"), (blank_title, "임원·소유주 비교 일부")):
+        _akre_with(monkeypatch, change)
+        at = _run(NAMES["demo1"])
+        res = at.session_state["result"]
+        assert any(word in w.value for w in at.warning) and not at.success and res["pdf"] is None
+        shown = [m.value for m in at.markdown]
+        assert "### 권고: 판단 보류" in shown and not any(v.startswith("특이 변화 없음") for v in shown)
+        assert not any("핵심 공시가 다 있" in i.value for i in at.info)
+
+
+def test_core_gap_holds_the_recommendation_even_with_signals(monkeypatch):
+    # 신호가 있어도 핵심 비교가 빠졌으면 권고·선택지는 '판단 보류'(빠진 비교에 다른 변화가 있을 수 있다), 찾은 변화는 보인다
+    from src.collect.form_adv import ADV2A_STALE
+    _own_results(monkeypatch)
+    real = G.collect
+    monkeypatch.setattr(G, "collect", lambda plan, demo: {**real(plan, demo), "unavailable": [
+        f"{ADV2A_STALE} → 더 늦게 낸 브로셔가 있을 수 있음)"]})
+    at = _run(NAMES["demo2"])
+    shown = [m.value for m in at.markdown]
+    assert "### 권고: 판단 보류" in shown and not any("· 권고" in v for v in shown)
+    assert any(v.startswith("임원 1명 제외") for v in shown)                    # 찾은 변화(샘플 신호)는 그대로
+    assert any("판단하지 않았습니다" in c.value for c in at.caption)
+
+
 def test_prior_brochure_is_needed_only_for_a_brochure_in_scope():
     from src.collect import load_demo
     from src.ui.result import missing_core

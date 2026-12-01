@@ -9,6 +9,11 @@ from src.config import NEW_OFFICER_WINDOW_MONTHS, TEXT_MATERIAL_SIMILARITY
 from src.report.format import fmt_count
 
 SCHEDULE_A = "Form ADV Part 1A Schedule A"
+# 비교가 일부만 된 기록의 머리말. 화면이 '핵심 비교가 빠짐'을 가릴 때 collect.comparison_gaps 가 같은 상수로 찾는다 (12/01 재검수)
+PEOPLE_UNTYPED = "임원·소유주 비교: 개인·법인 구분이 비어 비교에서 뺌"
+PEOPLE_DUPLICATE = "임원·소유주 비교: 같은 사람이 여러 번 나와 비교에서 뺌"
+ONE_SIDE_EMPTY = "확인 불가 (한쪽 공시에 비어 있음"
+ITEM2_UNKNOWN = "ADV 2A Item 2 '중요 변경 없음' 판정: 확인 불가"
 _SUFFIXES = {"JR", "SR", "II", "III", "IV"}
 
 
@@ -111,7 +116,7 @@ def compare_people(new: dict | None, old: dict | None, last_check: str | None) -
     # 개인·법인 구분이 빈 사람은 열쇠가 달라져 가짜 추가·삭제가 생긴다 → 같은 이름은 양쪽 모두 비교에서 뺀다
     loose = lambda p: " ".join(sorted(w for w in _words(p["name"]) if w not in _SUFFIXES))
     untyped = {loose(p) for p in new["people"] + old["people"] if p["entity_type"] not in ("I", "DE", "FE")}
-    unavailable = [f"임원·소유주 비교: 개인·법인 구분이 비어 비교에서 뺌: "
+    unavailable = [f"{PEOPLE_UNTYPED}: "
                    f"{', '.join(sorted({p['name'] for p in new['people'] + old['people'] if loose(p) in untyped}))}"
                    ] if untyped else []
     people_new = [p for p in new["people"] if loose(p) not in untyped]
@@ -120,7 +125,7 @@ def compare_people(new: dict | None, old: dict | None, last_check: str | None) -
     keys_old = [person_key(p) for p in people_old]
     dup = {k for ks in (keys_new, keys_old) for k in ks if ks.count(k) > 1}
     if dup:
-        unavailable.append(f"임원·소유주 비교: 같은 사람이 여러 번 나와 비교에서 뺌: "
+        unavailable.append(f"{PEOPLE_DUPLICATE}: "
                            f"{', '.join(sorted({p['name'] for p, k in zip(people_new + people_old, keys_new + keys_old) if k in dup}))}")
     before = {k: p for k, p in zip(keys_old, people_old) if k not in dup}
     after = {k: p for k, p in zip(keys_new, people_new) if k not in dup}
@@ -140,7 +145,7 @@ def compare_people(new: dict | None, old: dict | None, last_check: str | None) -
                 if va and vb:
                     rows.append(_change(kind, b, a, both))
                 else:
-                    unavailable.append(f"임원 {a['name']} {label}: 확인 불가 (한쪽 공시에 비어 있음: 직전 {vb or '빈 값'!r}, 최신 {va or '빈 값'!r})")
+                    unavailable.append(f"임원 {a['name']} {label}: {ONE_SIDE_EMPTY}: 직전 {vb or '빈 값'!r}, 최신 {va or '빈 값'!r})")
     rows += [_change("removed", b, None, both) for k, b in before.items() if k not in after]
     return rows, unavailable
 
@@ -231,7 +236,7 @@ def compare_text(new: dict | None, old: dict | None, last_check: str | None,
     if item2 is False:
         rows.append(_text_row("2", new, None, "", new["items"]["2"], True))
     elif item2 is None:
-        unavailable.append("ADV 2A Item 2 '중요 변경 없음' 판정: 확인 불가")
+        unavailable.append(ITEM2_UNKNOWN)
     if not old:
         return rows, [], unavailable + ["ADV 2A 문구 비교: 이전본 없음 → Item 2 만 처리"]
     missing = [label for label, part in (("최신본", new), ("직전본", old)) if "8" not in part["items"]]

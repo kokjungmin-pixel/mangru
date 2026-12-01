@@ -306,6 +306,7 @@ def parse_brochure(pdf: bytes, filed_date: str, url: str) -> tuple[dict | None, 
 
 
 IAPD_STALE = "IAPD 목록을 새로 받지 못해 저장본 사용"
+ADV2A_STALE = f"ADV 2A 최신본: 확인 불가 ({IAPD_STALE}"   # 오래된 목록 → 더 늦게 낸 브로셔가 있을 수 있음 (comparison_gaps)
 
 
 def _ia(d) -> dict:
@@ -363,7 +364,7 @@ def collect_adv2a(crd: str, last_check_date: str | None) -> tuple[dict | None, d
         return None, None, notes, [f"ADV 2A 최신본: 확인 불가 (브로셔를 받지 못함: {meta['url']})"]
     new, unavailable = parse_brochure(pdf, meta["filed_date"], meta["url"])
     if not fresh:   # 오래된 목록이면 더 늦게 낸 브로셔가 있을 수 있다 → collect_live 가 새 공시 여부를 확인 불가로
-        unavailable.append(f"ADV 2A 최신본: 확인 불가 ({IAPD_STALE} → 더 늦게 낸 브로셔가 있을 수 있음)")
+        unavailable.append(f"{ADV2A_STALE} → 더 늦게 낸 브로셔가 있을 수 있음)")
     if new is None:   # 최신본이 없으면 비교할 수 없으니 직전본은 찾지 않는다
         return None, None, notes, unavailable
     as_of = last_check_date or (date.fromisoformat(meta["filed_date"]) - timedelta(days=1)).isoformat()

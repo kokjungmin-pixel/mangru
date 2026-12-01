@@ -51,7 +51,7 @@ if res:
     view = result_view(s)
     withheld = view["withheld"] if view else {}
     if "recommendation" in withheld:   # 다른 운용사 토론·자료 부족이면 권고를 보이지 않는다 (Codex 12/01)
-        st.markdown("### 권고: 확인 불가")
+        st.markdown("### 권고: " + ("판단 보류" if withheld["recommendation"].startswith("판단 보류") else "확인 불가"))
         st.caption(md(withheld["recommendation"]))
     elif s.get("debate"):
         unverified = " (미검증)" if kind != "success" else ""   # 경고 상태의 권고가 확정처럼 보이지 않게
