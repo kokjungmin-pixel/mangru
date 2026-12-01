@@ -2,6 +2,8 @@
 지금 있는 것: 정보표 XML 읽기(parse_infotable), 정리 규칙(clean_rows), 금액 단위(to_usd), 정정본(amendment_type, apply_amendments), 분기 조립(collect_13f). Frontend 문서 B3.
 """
 import math
+import re
+from datetime import date
 import statistics
 import xml.etree.ElementTree as ET
 
@@ -166,11 +168,36 @@ def _holding(r: dict, e: dict) -> dict:
             "shares_outstanding_partial": bool(e.get("shares_outstanding_partial")), "is_etf": bool(e.get("is_etf"))}
 
 
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")   # SEC 접수번호 (예: 0001398344-26-018883, verified.md)
+
+
+def _real_date(v) -> bool:
+    """YYYY-MM-DD 이고 실제로 있는 날짜인가 (2026-02-30 은 아니다, 12/01 재검수)."""
+    if not (isinstance(v, str) and _ISO_DATE.fullmatch(v)):
+        return False
+    try:
+        date.fromisoformat(v)
+    except ValueError:
+        return False
+    return True
+
+
 def _is_submissions(d) -> bool:
-    """submissions 응답 모양: filings.recent 의 네 목록이 있고 길이가 같다 (오류 JSON 은 저장하지 않게)."""
-    recent = ((d or {}).get("filings") or {}).get("recent") if isinstance(d, dict) else None
-    cols = [recent.get(k) for k in ("form", "reportDate", "filingDate", "accessionNumber")] if isinstance(recent, dict) else []
-    return len(cols) == 4 and all(isinstance(c, list) for c in cols) and len({len(c) for c in cols}) == 1
+    """submissions 응답 모양: filings.recent 의 네 목록이 모두 list 이고 길이가 같으며 비어 있지 않다.
+    오류 JSON·빈 목록이 정상 저장본을 덮어쓰지 않게 한다. 칸마다 자료형을 보고 예외를 내지 않는다
+    (Codex 12/01: filings 가 배열이면 예외, 네 목록이 모두 비면 통과해 저장본을 덮어씀)."""
+    filings = d.get("filings") if isinstance(d, dict) else None
+    recent = filings.get("recent") if isinstance(filings, dict) else None
+    if not isinstance(recent, dict):
+        return False
+    cols = [recent.get(k) for k in ("form", "reportDate", "filingDate", "accessionNumber")]
+    if not (all(isinstance(c, list) for c in cols) and len({len(c) for c in cols}) == 1 and len(cols[0]) > 0):
+        return False
+    # 13F 신고 행은 실제로 있는 보고 기준일·제출일(YYYY-MM-DD)과 SEC 형식 접수번호가 있어야 한다 — 아니면 분기가 말없이
+    # 빠지거나 틀린 공시 폴더를 찾는다 (12/01 재검수)
+    return all(_real_date(rep) and _real_date(filed) and isinstance(acc, str) and _ACCESSION.fullmatch(acc) is not None
+               for form, rep, filed, acc in zip(*cols) if form in ("13F-HR", "13F-HR/A"))
 
 
 def collect_13f(cik: str, n: int = HISTORY_QUARTERS) -> tuple[list[dict], list[str], list[str], dict[str, str] | None]:

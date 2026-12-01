@@ -69,17 +69,18 @@ def _fake(monkeypatch, zips, iapd_date=None):
     def sec_get(url, kind="json"):
         return web.get(url)
 
-    def sec_get_list(url, check):
+    def sec_get_list_parts(url, checks):
         refreshed.append(url)
         v = web.get(url)
-        return (v, True) if v is not None and check(v) else (None, False)
+        return {k: ((v, True) if v is not None and c(v) else (None, False)) for k, c in checks.items()}
     web = {}
     if iapd_date:
-        ia = {"basicInformation": {"advFilingDate": iapd_date}, "brochures": {"brochuredetails": []}}
+        ia = {"basicInformation": {"advFilingDate": iapd_date},          # 실제 IAPD 응답 모양 (verified.md 11/15)
+              "brochures": {"brochuredetails": [{"brochureVersionID": 1, "brochureName": "B", "dateSubmitted": "3/31/2026"}]}}
         web[form_adv.IAPD_FIRM_URL.format(crd=CRD)] = {"hits": {"hits": [{"_source": {"iacontent": json.dumps(ia)}}]}}
     monkeypatch.setattr(form_adv, "sec_zip", sec_zip)
     monkeypatch.setattr(form_adv, "sec_get", sec_get)
-    monkeypatch.setattr(form_adv, "sec_get_list", sec_get_list)
+    monkeypatch.setattr(form_adv, "sec_get_list_parts", sec_get_list_parts)
     return asked, refreshed
 
 
@@ -329,7 +330,40 @@ def test_stale_iapd_is_recorded(monkeypatch):
     zips = {_url(2026, 7, 31): _july(),
             _url(2026, 6, 30): _simple(2026, 6, 30, ("15", "06/10/2026 01:00:00 PM"))}
     _fake(monkeypatch, zips, iapd_date="07/13/2026")
-    real = form_adv.sec_get_list
-    monkeypatch.setattr(form_adv, "sec_get_list", lambda url, check: (real(url, check)[0], False))   # 저장본으로 대체됨
+    real = form_adv.sec_get_list_parts
+    monkeypatch.setattr(form_adv, "sec_get_list_parts",
+                        lambda url, checks: {k: (v, False) for k, (v, _) in real(url, checks).items()})   # 저장본으로 대체됨
     new, old, notes, unavailable = form_adv.collect_adv1(CRD, "2026-06-30")
     assert new["filed_date"] == "2026-07-13" and any(form_adv.IAPD_STALE in n for n in notes)
+
+
+def test_iapd_shape_check_needs_the_fields_we_use():
+    # 빈 내용·다른 모양의 IAPD 응답이 정상 저장본을 덮어쓰지 않게 (Codex 12/01). 12/01 재검수: 빈 브로셔 목록만 와도
+    # 통과해 덮어썼다 → 수집이 쓰는 칸이 모두 맞아야 통과 (basicInformation.advFilingDate + 비어 있지 않은 브로셔 목록)
+    wrap = lambda ia: {"hits": {"hits": [{"_source": {"iacontent": ia if isinstance(ia, str) else json.dumps(ia)}}]}}
+    basic = {"advFilingDate": "03/31/2026"}
+    one = {"brochureVersionID": 1, "brochureName": "B", "dateSubmitted": "3/31/2026"}
+    assert form_adv._ia_ok(wrap({"basicInformation": basic, "brochures": {"brochuredetails": [one]}}))
+    bad = [wrap({"brochures": {"brochuredetails": []}}),                       # 빈 브로셔 목록만
+           wrap({"basicInformation": basic, "brochures": {"brochuredetails": []}}),
+           wrap({"basicInformation": basic}),
+           wrap({"brochures": {"brochuredetails": [one]}}),
+           wrap({"basicInformation": basic, "brochures": {"brochuredetails": [{**one, "dateSubmitted": None}]}}),
+           wrap({"basicInformation": basic, "brochures": {"brochuredetails": [{**one, "brochureVersionID": None}]}}),
+           wrap({}), wrap({"basicInformation": []}), wrap({"basicInformation": {"advFilingDate": ""}}),
+           wrap({"brochures": {"brochuredetails": "x"}}), wrap("not json"), wrap([1]),
+           {"hits": {"hits": []}}, {"hits": []}, [], None]
+    assert [form_adv._ia_ok(b) for b in bad] == [False] * len(bad)
+
+
+def test_iapd_dates_and_brochure_ids_must_be_real():
+    # 12/01 재검수: 없는 날짜(02/30)·형식이 아닌 브로셔 ID 도 통과해 정상 저장본을 덮어썼다 → 수집기의 날짜 해석(_mdy)으로 본다
+    wrap = lambda ia: {"hits": {"hits": [{"_source": {"iacontent": json.dumps(ia)}}]}}
+    one = {"brochureVersionID": 1051519, "brochureName": "B", "dateSubmitted": "7/13/2026"}
+    assert form_adv._ia_part1_ok(wrap({"basicInformation": {"advFilingDate": "07/13/2026"}}))
+    assert form_adv._ia_2a_ok(wrap({"brochures": {"brochuredetails": [one, {**one, "brochureVersionID": "1034720"}]}}))
+    for bad in ("02/30/2026", "13/45/2026", "pending", "2026-07-13"):
+        assert not form_adv._ia_part1_ok(wrap({"basicInformation": {"advFilingDate": bad}})), bad
+        assert not form_adv._ia_2a_ok(wrap({"brochures": {"brochuredetails": [{**one, "dateSubmitted": bad}]}})), bad
+    for bad_id in ("pending", "", True, 1.5):
+        assert not form_adv._ia_2a_ok(wrap({"brochures": {"brochuredetails": [{**one, "brochureVersionID": bad_id}]}})), bad_id

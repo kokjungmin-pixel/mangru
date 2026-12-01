@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 
 import pdfplumber
 
-from src.collect.sec_client import sec_get, sec_get_list, sec_zip
+from src.collect.sec_client import sec_get, sec_get_list_parts, sec_zip
 
 # 제목 줄: "Item 8. Methods ...", "Item 2 – Material Changes". 번호 뒤 구분자 다음에 공백 + 대문자로 시작하는 제목이 와야 한다.
 # 그래서 본문 속 "Item 4.E was amended"(Brown) 같은 줄은 제목이 아니다. 대소문자 무시는 쓰지 않는다("Item 8 of Form ADV").
@@ -90,8 +90,11 @@ def split_items(pages: list[str]) -> tuple[dict[str, str], dict[str, int]]:
 _NO_CHANGE = re.compile(
     r"no\s+material\s+changes?|not\s+been\s+any\s+material\s+changes?|has\s+not\s+been\s+materially\s+(?:amended|changed)",
     re.IGNORECASE)
-# Item 번호나 글머리표로 바뀐 곳을 나열 (Brown·Warburg). \uf0b7 = Symbol 글꼴 글머리표 (compare._BULLETS 와 같게)
-_LISTED = re.compile("\\bItem\\s+\\d|[•\uf0b7]")
+# 글머리표로 바뀐 곳을 나열 (Brown). \uf0b7 = Symbol 글꼴 글머리표 (compare._BULLETS 와 같게)
+_BULLET = re.compile("[•\uf0b7]")
+_ITEM_REF = re.compile(r"\bItem\s+(\d+)")
+# 문장 나누기. "Item 4. Advisory Business"(Warburg) 의 번호 뒤 마침표에서는 나누지 않는다
+_SENTENCE_END = re.compile(r"(?<=[.!?])(?<!Item \d\.)(?<!Item \d\d\.)\s+(?=[A-Z])")
 _ROUTINE = re.compile(r"routine\s+updates?|clarifying\s+changes?", re.IGNORECASE)   # Akre
 _FILED = re.compile(r"\b(?:filed|dated)\b", re.IGNORECASE)   # '지난 제출일' 안내 문장
 # routine 문구를 뺀 나머지에 이런 낱말이 있으면 내용 변경 문장이다 ("routine updates and added a new strategy")
@@ -99,26 +102,126 @@ _FILED = re.compile(r"\b(?:filed|dated)\b", re.IGNORECASE)   # '지난 제출일
 # "routine updates, including clarifying changes" 는 일상 수정, "updated our fee schedule" 은 내용 변경 (리뷰 11/25)
 _CHANGE_WORD = re.compile(r"\b(?:add(?:ed|s)?|expand(?:ed|s)?|chang(?:ed|es)|amended|revised|"
                           r"incorporat\w*|remov(?:ed|es)|replac(?:ed|es)|modifi\w*|new|now|"
-                          r"updated(?!\s+(?:the|this)\s+brochure))\b", re.IGNORECASE)
+                          r"updated(?!\s+(?:the|this)\s+brochure)|"
+                          # 12/01 Codex: 전략·사람 변화 낱말 ("discontinued our strategy", "became our CCO")
+                          r"discontinu(?:ed|es|ing|ation)|terminat(?:ed|es|ing|ion)|eliminat(?:ed|es|ing|ion)|launch(?:ed|es|ing)?|closure|"
+                          r"clos(?:ed|ing)|became|appoint(?:ed|ment)|hired|joined|depart(?:ed|ure)|retire[ds]?|"
+                          r"resign(?:ed|ation)|promot(?:ed|ion)|acquir(?:ed|es)|merg(?:ed|er)|"
+                          r"reduc(?:ed|es)|increas(?:ed|es)|decreas(?:ed|es)|no\s+longer)\b", re.IGNORECASE)
+_QUOTES = re.compile("[\"'‘’“”]")
+# 한 문장 안의 대조·예외 절: "…no material changes to our fees, but we discontinued …", "…, except that we …" (12/01 재검수)
+_CLAUSE = re.compile(r"\s*[,;]?\s*\b(but|however|although|though|except(?:\s+that|\s+for)?|other\s+than)\b,?\s*",
+                     re.IGNORECASE)
+_NEGATED_CHANGE = re.compile(r"\bno\s+(?:other\s+)?(?:material\s+)?changes?\b", re.IGNORECASE)
+# 틀 문장 ① 이 절 소개: "This Item 2 discusses …", "In this Item, we are required to discuss …"
+_GUIDE = re.compile(r"^(?:in\s+)?this\s+(?:item(?:\s+\d+)?|section|summary)\b", re.IGNORECASE)
+_GUIDE_GENERIC = re.compile(r"(?:material\s+)?changes?(?:\s+that)?(?:\s+(?:have|has)\s+been|\s+were|\s+are|\s+will\s+be)?"
+                            r"(?:\s+(?:made|incorporated))?", re.IGNORECASE)
+# 틀 문장 ② 브로셔 전달·요청 안내: Brown "We will provide you with a new Brochure … based on changes or new information"
+_DELIVERY = re.compile(r"\b(?:provide|deliver|send|furnish|request(?:ed)?|obtain(?:ed)?)\b[^.]*\b(?:brochure|copy)\b|"
+                       r"\b(?:brochure|copy)\b[^.]*\b(?:provided|delivered|sent|furnished|requested|obtained)\b|"
+                       r"\bby\s+contacting\b|\bplease\s+contact\b|\bcontact\s+us\b", re.IGNORECASE)
+# 전달 안내의 상투 표현. 이것을 빼고도 변경 낱말이 남으면 안내 속에 실제 변경을 적은 것이다
+# ("a new brochure reflecting the discontinuation of …", 12/01 재검수)
+_DELIVERY_GENERIC = re.compile(r"\b(?:a\s+)?(?:new|updated|revised)\s+(?:brochure|copy)\b|"
+                               r"\bbased\s+on\s+changes?\s+or\s+new\s+information\b|\bnew\s+information\b|"
+                               r"\bas\s+required\b|\bat\s+no\s+charge\b|\bfree\s+of\s+charge\b|\bupon\s+request\b|"
+                               r"\bat\s+any\s+time\b", re.IGNORECASE)
+# 틀 문장 ③ 지난 제출일 안내의 '이전 브로셔를 대신한다'는 내용 변경이 아니다 (Brown "… updates and replaces the annual amendment filed on …")
+_REPLACES_PRIOR = re.compile(r"\b(?:updates\s+and\s+)?(?:replac(?:es|ed)|supersed(?:es|ed)|amend(?:s|ed))\s+(?:the|our|its|this)\s+"
+                             r"(?:annual\s+(?:amendment|update)|brochure|prior|previous|last|most\s+recent)", re.IGNORECASE)
+# '변경 없음' 선언의 범위: 브로셔 전체(this brochure·this Item·Form ADV)면 전체, "to our fee schedule" 처럼 일부면 일부
+_WHOLE_OBJ = re.compile(r"(?:this|the|our|its)\s+(?:firm\s+|disclosure\s+)?(?:brochure|form\s+adv|adv|part\s+2a?|"
+                        r"document|item(?:\s+\d+)?|disclosures?)\b", re.IGNORECASE)
+_SCOPE_TAIL = re.compile(r"\s*(?:(?:have|has)\s+been\s+|were\s+)?(?:made\s+)?(?:to|in|regarding|concerning|affecting|"
+                         r"with\s+respect\s+to)\s+", re.IGNORECASE)
 
 
-def _routine_only(item2: str) -> bool:
-    sentences = [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", " ".join(item2.split())) if s]
-    return any(_ROUTINE.search(s) for s in sentences) and all(
-        (_ROUTINE.search(s) or _FILED.search(s)) and not _CHANGE_WORD.search(_ROUTINE.sub(" ", s)) for s in sentences)
+def _sentences(text: str) -> list[str]:
+    return [s for s in _SENTENCE_END.split(" ".join(text.split())) if s]
+
+
+def _lists_items(item2: str) -> bool:
+    """바뀐 곳을 Item 번호·글머리표로 나열했는가: 글머리표(Brown 2026-07), Item 2 가 아닌 Item 두 개 이상(Warburg),
+    또는 Item 번호와 변경 낱말이 한 문장에 있음(Brown 2026-03 "Item 4.E was amended").
+    'this Item 2'(자기 소개)나 'See Item 4 for …'(참조 한 번)는 나열이 아니다 (리뷰 11/30: 번호만 나와도 나열로 봐서
+    '변경 없음' 이 확인 불가, routine 수정이 '운용사가 밝힌 변경' 으로 잘못 나왔다)."""
+    if _BULLET.search(item2):
+        return True
+    if len({n for n in _ITEM_REF.findall(item2) if n != "2"}) >= 2:
+        return True
+    return any(_CHANGE_WORD.search(s) for s in _sentences(item2) if any(n != "2" for n in _ITEM_REF.findall(s)))
+
+
+def _boilerplate(s: str) -> bool:
+    """내용이 아닌 틀 문장: 이 절 소개, 브로셔 전달·요청 안내, 지난 제출일 안내(변경 낱말이 없을 때)."""
+    t = _QUOTES.sub("", s)
+    if _GUIDE.search(t):
+        return not _CHANGE_WORD.search(_GUIDE_GENERIC.sub(" ", t))
+    if _DELIVERY.search(t):
+        return not _changes_in(_DELIVERY_GENERIC.sub(" ", t))
+    if _FILED.search(t):
+        return not _CHANGE_WORD.search(_ROUTINE.sub(" ", _REPLACES_PRIOR.sub(" ", t)))
+    return False
+
+
+def _no_change_scope(s: str) -> str | None:
+    """'변경 없음' 선언이면 범위('whole' 브로셔 전체 / 'part' 일부), 아니면 None."""
+    t = _QUOTES.sub("", s)
+    m = _NO_CHANGE.search(t)
+    if not m:
+        return None
+    if m.group(0).lower().startswith("has"):         # "<주어> has not been materially amended"
+        head = t[:m.start()]
+        return "whole" if not head.strip() or _WHOLE_OBJ.search(head) else "part"
+    tail = _SCOPE_TAIL.match(t, m.end())               # "no material changes (made) to <대상>"
+    return "whole" if not tail or _WHOLE_OBJ.match(t, tail.end()) else "part"
+
+
+def _clauses(sentence: str) -> list[tuple[str, str]]:
+    """문장 → [(이어 준 말, 절)]. but·however·except·other than 으로 나눈다. 첫 절의 이어 준 말은 ''."""
+    parts = _CLAUSE.split(sentence)
+    out = [("", parts[0])] + [(parts[i].lower(), parts[i + 1]) for i in range(1, len(parts) - 1, 2)]
+    return [(c, t) for c, t in out if t.strip()]
+
+
+def _changes_in(text: str) -> bool:
+    """변경 낱말이 있는가. routine·clarifying 문구와 '변경 없음' 표현(no material changes 등)은 빼고 본다."""
+    t = _NEGATED_CHANGE.sub(" ", _NO_CHANGE.sub(" ", _ROUTINE.sub(" ", _QUOTES.sub("", text))))
+    return bool(_CHANGE_WORD.search(t))
 
 
 def item2_declares_no_change(item2: str | None) -> bool | None:
-    """True = '중요 변경 없음' / False = 변경을 적음 / None = 판단 불가(확인 불가로 기록). PM 11/25 승인 규칙:
-    True 는 '변경 없음' 문장, 또는 routine·clarifying 수정'만' 밝힌 경우(모든 문장이 그 문구이거나 지난 제출일 안내).
-    False 는 Item 번호·글머리표로 바뀐 곳을 나열했거나 다른 내용 문장이 있는 경우.
-    '변경 없음'이라면서 Item 을 나열하거나 600자 이상이면 규칙으로 가를 수 없어 None."""
+    """True = '중요 변경 없음' / False = 변경을 적음 / None = 판단 불가(확인 불가로 기록).
+    PM 11/25 승인 규칙 + Codex 12/01 보완(문장마다 선언의 범위와 틀 문장을 가린다):
+    - True: 브로셔 전체의 '변경 없음' 선언, 또는 routine·clarifying 수정'만' 밝힘(나머지는 틀 문장)
+    - False: Item 번호·글머리표로 나열했거나 변경 낱말이 있는 문장(틀 문장 제외)이 있음
+    - None: 전체 '변경 없음'인데 나열·변경 문장이 있거나 600자 이상 / 일부(수수료 등)만 '변경 없음' /
+      틀 문장뿐이거나 변경 낱말 없는 다른 문장만 있어 판단할 수 없음"""
     if not item2:
         return None
-    listed = bool(_LISTED.search(item2))
-    if _NO_CHANGE.search(item2):
-        return None if listed or len(item2) >= 600 else True
-    return not listed and _routine_only(item2)
+    units, scopes = [], []        # 문장을 대조·예외 절로 나눈 단위와 그 '변경 없음' 선언 범위
+    for sentence in _sentences(item2):
+        clauses = _clauses(sentence)
+        # 예외 절(except that …, other than …)에 변경이 적혀 있으면 그 문장의 '변경 없음'은 브로셔 전체 선언이 아니다
+        qualified = any(c.startswith(("except", "other")) and _changes_in(t) for c, t in clauses)
+        for _, t in clauses:
+            scope = _no_change_scope(t)
+            units.append(t)
+            scopes.append("part" if scope == "whole" and qualified else scope)
+    rest = [t for t, sc in zip(units, scopes) if sc is None]
+    changed = [t for t in rest if not _boilerplate(t) and _changes_in(t)]
+    changed += [t for t, sc in zip(units, scopes) if sc is not None and _changes_in(t)]   # 선언 절 안에 같이 적은 변경
+    listed = _lists_items(item2)
+    if "whole" in scopes:
+        return None if listed or changed or len(item2) >= 600 else True
+    if listed or changed:
+        return False
+    if "part" in scopes:
+        return None
+    if any(_ROUTINE.search(s) for s in rest) and all(_ROUTINE.search(s) or _boilerplate(s) for s in rest):
+        return True
+    return None
 
 
 # ---- 브로셔 받기 → AdvPart2A ----
@@ -209,28 +312,70 @@ def parse_brochure(pdf: bytes, filed_date: str, url: str) -> tuple[dict | None, 
 
 
 IAPD_STALE = "IAPD 목록을 새로 받지 못해 저장본 사용"
+ADV2A_STALE = f"ADV 2A 최신본: 확인 불가 ({IAPD_STALE}"   # 오래된 목록 → 더 늦게 낸 브로셔가 있을 수 있음 (comparison_gaps)
 
 
 def _ia(d) -> dict:
     return json.loads(d["hits"]["hits"][0]["_source"]["iacontent"])
 
 
-def _ia_ok(d) -> bool:
+def _ia_dict(d) -> dict | None:
     try:
-        return isinstance(_ia(d), dict)
-    except (TypeError, KeyError, IndexError, ValueError):
+        ia = _ia(d)
+    except (TypeError, KeyError, IndexError, ValueError, AttributeError):
+        return None
+    return ia if isinstance(ia, dict) else None
+
+
+def _mdy_ok(v) -> bool:
+    """IAPD 날짜(M/D/YYYY)를 수집기 해석(_mdy)으로 실제로 읽을 수 있는가 (02/30/2026 은 아니다, 12/01 재검수)."""
+    try:
+        _mdy(v)
+    except (TypeError, ValueError, AttributeError):
         return False
+    return True
 
 
-def _iacontent(crd: str) -> tuple[dict | None, bool]:
-    """IAPD 회사 상세 API 의 iacontent(JSON 문자열)를 푼 것 → (내용, 새로 받았는가). 제출 목록이 바뀌므로 매번 새로 받는다."""
-    d, fresh = sec_get_list(IAPD_FIRM_URL.format(crd=crd), _ia_ok)
+def _version_id(v) -> bool:
+    """브로셔 버전 ID: 숫자(정수 또는 숫자만 있는 글자). 브로셔 주소에 그대로 들어간다."""
+    return (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, str) and v.isdigit())
+
+
+def _ia_part1_ok(d) -> bool:
+    """Part 1 이 쓰는 칸: 기본 정보의 마지막 ADV 제출일(basicInformation.advFilingDate, verified.md 11/15)."""
+    basic = (_ia_dict(d) or {}).get("basicInformation")
+    return isinstance(basic, dict) and _mdy_ok(basic.get("advFilingDate"))
+
+
+def _ia_2a_ok(d) -> bool:
+    """2A 가 쓰는 칸: 비어 있지 않은 브로셔 목록(brochures.brochuredetails[], 항목마다 brochureVersionID·dateSubmitted)."""
+    broch = (_ia_dict(d) or {}).get("brochures")
+    details = broch.get("brochuredetails") if isinstance(broch, dict) else None
+    return (isinstance(details, list) and len(details) > 0
+            and all(isinstance(b, dict) and _version_id(b.get("brochureVersionID")) and _mdy_ok(b.get("dateSubmitted"))
+                    for b in details))
+
+
+# IAPD 회사 정보 응답 하나를 두 쪽이 나눠 쓴다. 쪽마다 칸을 따로 보고, 저장본은 두 쪽이 다 맞을 때만 교체한다 (12/01 재검수)
+IA_PARTS = {"part1": _ia_part1_ok, "2a": _ia_2a_ok}
+
+
+def _ia_ok(d) -> bool:
+    """IAPD 회사 정보 응답이 두 쪽 칸을 모두 갖췄는가 (저장본 교체 기준). 빈 내용·다른 모양(Codex 12/01)·빈 브로셔 목록만 온
+    응답(12/01 재검수)은 통과하지 않는다."""
+    return all(check(d) for check in IA_PARTS.values())
+
+
+def _iacontent(crd: str, part: str) -> tuple[dict | None, bool]:
+    """IAPD 회사 상세 API 의 iacontent(JSON 문자열)를 푼 것 → (내용, 새로 받았는가). 제출 목록이 바뀌므로 매번 새로 받는다.
+    part: "part1"(마지막 ADV 제출일) / "2a"(브로셔 목록) — 그 쪽 칸만 맞으면 쓴다."""
+    d, fresh = sec_get_list_parts(IAPD_FIRM_URL.format(crd=crd), IA_PARTS)[part]
     return (_ia(d) if d else None), fresh
 
 
 def latest_brochure(crd: str) -> tuple[dict | None, list[str], bool]:
     """IAPD 회사 상세 API 에서 가장 늦게 낸 브로셔 → ({"filed_date", "url"}, notes, IAPD 를 새로 받았는가). 없으면 None."""
-    ia, fresh = _iacontent(crd)
+    ia, fresh = _iacontent(crd, "2a")
     try:
         details = [(_mdy(b["dateSubmitted"]), b["brochureVersionID"]) for b in ia["brochures"]["brochuredetails"]]
     except (TypeError, KeyError, IndexError, ValueError, AttributeError):
@@ -253,7 +398,7 @@ def collect_adv2a(crd: str, last_check_date: str | None) -> tuple[dict | None, d
         return None, None, notes, [f"ADV 2A 최신본: 확인 불가 (브로셔를 받지 못함: {meta['url']})"]
     new, unavailable = parse_brochure(pdf, meta["filed_date"], meta["url"])
     if not fresh:   # 오래된 목록이면 더 늦게 낸 브로셔가 있을 수 있다 → collect_live 가 새 공시 여부를 확인 불가로
-        unavailable.append(f"ADV 2A 최신본: 확인 불가 ({IAPD_STALE} → 더 늦게 낸 브로셔가 있을 수 있음)")
+        unavailable.append(f"{ADV2A_STALE} → 더 늦게 낸 브로셔가 있을 수 있음)")
     if new is None:   # 최신본이 없으면 비교할 수 없으니 직전본은 찾지 않는다
         return None, None, notes, unavailable
     as_of = last_check_date or (date.fromisoformat(meta["filed_date"]) - timedelta(days=1)).isoformat()
@@ -474,7 +619,7 @@ def collect_adv1(crd: str, last_check_date: str | None) -> tuple[dict | None, di
     직전본 = last_check_date 당일 또는 그 전의 마지막 제출분. 직전 점검일이 없으면 최신본 바로 전 제출분(같은 날 먼저 낸 것 포함).
     최신본을 못 읽어도 직전본은 따로 찾는다."""
     notes, unavailable = [], []
-    ia, fresh = _iacontent(crd)
+    ia, fresh = _iacontent(crd, "part1")
     if ia and not fresh:   # Part 1 은 IAPD 제출일 달부터 월별 자료를 앞으로 훑으므로 더 늦은 제출분도 잡힌다
         notes.append(f"ADV Part 1: {IAPD_STALE} (월별 자료를 앞으로 훑어 더 늦은 제출분을 찾음)")
     try:

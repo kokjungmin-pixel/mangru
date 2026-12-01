@@ -112,6 +112,52 @@ def test_demo_file_for_another_manager_is_rejected(fake, tmp_path, monkeypatch):
         C.load_demo("demo2")
 
 
+def test_demo_file_records_and_checks_its_baseline(fake, tmp_path, monkeypatch):
+    # Codex 12/01: 설정의 직전 점검일만 2025-12-31 로 바꾸면 06-30 기준 저장본으로 '2025-12-31 이후 새 공시 없음'과
+    # 2026-03-31 공시가 함께 나왔다 → 저장본에 만든 기준일을 적고, 읽을 때 설정과 다르면 쓰지 않는다
+    monkeypatch.setattr(C, "DEMO_DIR", tmp_path)
+    saved = json.loads(open(C.save_demo(C.collect_live("demo3")), encoding="utf-8").read())
+    assert saved["last_check_date"] == "2026-06-30" and saved["fingerprint"] is None
+    assert C.load_demo("demo3")["manager_id"] == "demo3"
+    monkeypatch.setitem(C.DEMO_MANAGERS["demo3"], "last_check_date", "2025-12-31")
+    with pytest.raises(ValueError, match="2026-06-30.*2025-12-31"):
+        C.load_demo("demo3")
+    (tmp_path / "demo2").mkdir()
+    (tmp_path / "demo2" / "manager_data.json").write_text(
+        json.dumps({"fingerprint": None, "result": C.collect_live("demo2")}), encoding="utf-8")
+    with pytest.raises(ValueError, match="기록 없음"):                      # 기준일을 모르는 저장본도 쓰지 않는다
+        C.load_demo("demo2")
+
+
+def test_committed_demo_files_match_configured_baseline():
+    for mid in C.DEMO_MANAGERS:
+        assert C.load_demo(mid)["manager_id"] == mid
+
+
+def test_comparison_gaps_from_collect_records():
+    # 12/01 재검수: 최신본이 있어도 목록이 오래됐거나 임원 일부를 비교하지 못하면 '핵심 비교가 빠짐'
+    from src.collect.compare import ITEM2_UNKNOWN, ONE_SIDE_EMPTY, PEOPLE_DUPLICATE, PEOPLE_UNTYPED
+    from src.collect.form_adv import ADV2A_STALE
+    gaps = lambda *u: C.comparison_gaps({"unavailable": list(u)})
+    assert gaps() == [] and gaps("ADV 2A 문구 비교: 생략 …", "13F 2026Q3: 확인 불가 (…)") == []
+    assert gaps(f"{ADV2A_STALE} → 더 늦게 낸 브로셔가 있을 수 있음)") == ["ADV 2A 최신본(목록이 최신인지 모름)"]
+    people = ["임원·소유주 비교 일부(직함·지분 코드·개인/법인 구분이 비었거나 같은 사람이 여러 번 나와 비교하지 못한 사람)"]
+    assert gaps(f"임원 KIM, A 직함: {ONE_SIDE_EMPTY}: 직전 '빈 값', 최신 'CEO')") == people
+    assert gaps(f"{PEOPLE_UNTYPED}: KIM, A") == people and gaps(f"{PEOPLE_DUPLICATE}: KIM, A") == people
+    assert gaps(ITEM2_UNKNOWN) == ["ADV 2A Item 2 판정(이번 점검 대상 브로셔)"]
+    for mid in C.DEMO_MANAGERS:                                         # 데모 저장본에는 빠진 비교가 없다
+        assert C.comparison_gaps(C.load_demo(mid)) == []
+
+
+def test_records_use_the_shared_markers(fake, monkeypatch):
+    # 기록 문구와 판정이 어긋나지 않게: 실제 비교 함수가 남기는 기록을 comparison_gaps 가 알아본다
+    from src.collect.compare import compare_people
+    new, old = _adv1("2026-07-13", "KIM, A"), _adv1("2026-03-31", "KIM, A")
+    old["people"][0]["title"] = ""
+    _, unavailable = compare_people(new, old, "2026-06-30")
+    assert C.comparison_gaps({"unavailable": unavailable})
+
+
 # ---------- 그래프 호출부: 실제 수집 결과가 상태에 들어가는가 ----------
 def test_graph_live_mode_calls_collect_adv1_for_selected_manager(fake):
     calls, _ = fake
@@ -184,6 +230,29 @@ def test_holdings_compared_quarters_are_recorded(fake, monkeypatch):
                         lambda cik: ([q2, q3], [], [], {"2026Q2": "2026-08-14", "2026Q3": "2026-11-13"}))
     data = C.collect_live("demo2")
     assert len(data["holding_changes"]) == 1 and "13F 비교표: 2026Q2 → 2026Q3 (공시 전체 기준 비중)" in data["notes"]
+
+
+def test_stale_13f_quarters_are_not_passed_to_analysis(fake, monkeypatch):
+    # Codex 12/01: 최신 2026Q3 를 못 받으면 비교표는 막혔는데, 받은 분기가 그대로 넘어가 Data 가 남은 Q1→Q2 변화를
+    # 이번 점검의 13F 신호로 냈다 → 최신 비교가 안 되면 받은 분기를 분석에 넘기지 않는다 (ADV 는 그대로 진행)
+    from src.analysis.signals import detect
+    h = {"cusip": "A", "issuer": "A", "title_of_class": "COM", "value_usd": 1.0, "shares": 1.0, "ticker": None,
+         "issuer_cik": None, "sic": None, "shares_outstanding": None, "shares_outstanding_partial": False, "is_etf": False}
+    q1, q2 = ({**_quarter(f), "period": p, "holdings": [h]} for p, f in (("2026Q1", "2026-05-15"), ("2026Q2", "2026-08-14")))
+    monkeypatch.setattr("src.collect.form13f.collect_13f", lambda cik: (
+        [q1, q2], [], ["13F 2026Q3: 확인 불가 (공시를 받지 못함: 원본 a)"],
+        {"2026Q1": "2026-05-15", "2026Q2": "2026-08-14", "2026Q3": "2026-11-13"}))
+    data = C.collect_live("demo2")
+    assert data["holding_changes"] == [] and data["quarters"] == []
+    assert any(u.startswith("13F 신호: 확인 불가") and "2개" in u for u in data["unavailable"])
+    assert data["adv1_new"] is not None and data["has_new_filing"] is True
+    assert not [x for x in detect(data).signals if x["source_form"] == "13F"]
+    # 최신 비교가 되면 받은 분기를 그대로 넘긴다
+    q3 = {**_quarter("2026-11-13"), "period": "2026Q3", "holdings": [h]}
+    monkeypatch.setattr("src.collect.form13f.collect_13f", lambda cik: (
+        [q1, q2, q3], [], [], {"2026Q1": "2026-05-15", "2026Q2": "2026-08-14", "2026Q3": "2026-11-13"}))
+    ok = C.collect_live("demo2")
+    assert len(ok["quarters"]) == 3 and ok["holding_changes"] and not any(u.startswith("13F 신호") for u in ok["unavailable"])
 
 
 # ---------- Codex 3차 검수 (2026-11-25) ----------

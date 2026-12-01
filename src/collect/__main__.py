@@ -5,6 +5,7 @@ import sys
 
 from src.collect import collect_live, load_demo, save_demo
 from src.config import DEMO_MANAGERS
+from src.report.format import fmt_count
 
 
 def problems(data: dict, old: dict | None = None) -> list[str]:
@@ -12,7 +13,7 @@ def problems(data: dict, old: dict | None = None) -> list[str]:
     그리고 기존 저장본(old)이 있으면 그보다 나빠진 것: 새로 생긴 확인 불가, 13F 분기 수·비교표·임원 변경이 줄어듦."""
     out = []
     if DEMO_MANAGERS[data["manager_id"]]["has_13f"] and not data["quarters"]:
-        out.append("13F 분기를 하나도 받지 못함")
+        out.append("13F 분기 자료 없음 (받지 못했거나 최신 분기 비교가 안 돼 넘기지 않음)")
     if data["adv1_new"] is None:
         out.append("ADV Part 1 최신본 없음")
     if data["adv2a_new"] is None:
@@ -22,7 +23,7 @@ def problems(data: dict, old: dict | None = None) -> list[str]:
         for key, label in (("quarters", "13F 분기"), ("holding_changes", "13F 비교표"), ("person_changes", "임원 변경"),
                            ("text_changes", "ADV 2A 문구 변경")):
             if len(data.get(key) or []) < len(old.get(key) or []):
-                out.append(f"{label}: 줄어듦 ({len(old[key])} → {len(data.get(key) or [])})")
+                out.append(f"{label}: 줄어듦 ({fmt_count(len(old[key]), '개')} → {fmt_count(len(data.get(key) or []), '개')})")
         # 건수가 같아도 더 오래된 공시로 바뀌었으면(오래된 목록·묶음을 읽음) 저장하지 않는다
         last = lambda d, f: (d.get("quarters") or [{}])[-1].get(f)
         for label, before, after in (
@@ -59,8 +60,8 @@ def main(argv: list[str]) -> int:
             print(f"{mid}: 저장하지 않음 — {' / '.join(bad)} (기존 저장본 유지. 확인 후 그래도 저장하려면 --force)")
             code = 1
             continue
-        print(f"{mid} {data['manager_name']}: 13F {len(data['quarters'])}분기, has_new_filing={data['has_new_filing']}, "
-              f"확인 불가 {len(data['unavailable'])}건 → {save_demo(data)}")
+        print(f"{mid} {data['manager_name']}: 13F {fmt_count(len(data['quarters']), '개')} 분기, has_new_filing={data['has_new_filing']}, "
+              f"확인 불가 {fmt_count(len(data['unavailable']), '건')} → {save_demo(data)}")
     return code
 
 
