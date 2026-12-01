@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 
 import pdfplumber
 
-from src.collect.sec_client import sec_get, sec_get_list, sec_zip
+from src.collect.sec_client import sec_get, sec_get_list_parts, sec_zip
 
 # 제목 줄: "Item 8. Methods ...", "Item 2 – Material Changes". 번호 뒤 구분자 다음에 공백 + 대문자로 시작하는 제목이 와야 한다.
 # 그래서 본문 속 "Item 4.E was amended"(Brown) 같은 줄은 제목이 아니다. 대소문자 무시는 쓰지 않는다("Item 8 of Form ADV").
@@ -313,35 +313,53 @@ def _ia(d) -> dict:
     return json.loads(d["hits"]["hits"][0]["_source"]["iacontent"])
 
 
-def _ia_ok(d) -> bool:
-    """IAPD 회사 정보 응답 모양: iacontent 에 이 수집이 쓰는 칸이 모두 맞는 모양으로 있다 — 기본 정보의 마지막 ADV 제출일
-    (basicInformation.advFilingDate, Part 1)과 비어 있지 않은 브로셔 목록(brochures.brochuredetails[], 항목마다
-    brochureVersionID·dateSubmitted, 2A). 필드는 verified.md 11/15. 빈 내용·다른 모양(Codex 12/01)이나 빈 브로셔 목록만 온
-    응답(12/01 재검수)이 정상 저장본을 덮어쓰지 않게 한다."""
+def _ia_dict(d) -> dict | None:
     try:
         ia = _ia(d)
     except (TypeError, KeyError, IndexError, ValueError, AttributeError):
-        return False
-    if not isinstance(ia, dict):
-        return False
-    basic, broch = ia.get("basicInformation"), ia.get("brochures")
-    filed = basic.get("advFilingDate") if isinstance(basic, dict) else None
+        return None
+    return ia if isinstance(ia, dict) else None
+
+
+def _text(v) -> bool:
+    return isinstance(v, str) and bool(v.strip())
+
+
+def _ia_part1_ok(d) -> bool:
+    """Part 1 이 쓰는 칸: 기본 정보의 마지막 ADV 제출일(basicInformation.advFilingDate, verified.md 11/15)."""
+    basic = (_ia_dict(d) or {}).get("basicInformation")
+    return isinstance(basic, dict) and _text(basic.get("advFilingDate"))
+
+
+def _ia_2a_ok(d) -> bool:
+    """2A 가 쓰는 칸: 비어 있지 않은 브로셔 목록(brochures.brochuredetails[], 항목마다 brochureVersionID·dateSubmitted)."""
+    broch = (_ia_dict(d) or {}).get("brochures")
     details = broch.get("brochuredetails") if isinstance(broch, dict) else None
-    text = lambda v: isinstance(v, str) and bool(v.strip())
-    return (text(filed) and isinstance(details, list) and len(details) > 0
-            and all(isinstance(b, dict) and b.get("brochureVersionID") is not None and text(b.get("dateSubmitted"))
+    return (isinstance(details, list) and len(details) > 0
+            and all(isinstance(b, dict) and b.get("brochureVersionID") is not None and _text(b.get("dateSubmitted"))
                     for b in details))
 
 
-def _iacontent(crd: str) -> tuple[dict | None, bool]:
-    """IAPD 회사 상세 API 의 iacontent(JSON 문자열)를 푼 것 → (내용, 새로 받았는가). 제출 목록이 바뀌므로 매번 새로 받는다."""
-    d, fresh = sec_get_list(IAPD_FIRM_URL.format(crd=crd), _ia_ok)
+# IAPD 회사 정보 응답 하나를 두 쪽이 나눠 쓴다. 쪽마다 칸을 따로 보고, 저장본은 두 쪽이 다 맞을 때만 교체한다 (12/01 재검수)
+IA_PARTS = {"part1": _ia_part1_ok, "2a": _ia_2a_ok}
+
+
+def _ia_ok(d) -> bool:
+    """IAPD 회사 정보 응답이 두 쪽 칸을 모두 갖췄는가 (저장본 교체 기준). 빈 내용·다른 모양(Codex 12/01)·빈 브로셔 목록만 온
+    응답(12/01 재검수)은 통과하지 않는다."""
+    return all(check(d) for check in IA_PARTS.values())
+
+
+def _iacontent(crd: str, part: str) -> tuple[dict | None, bool]:
+    """IAPD 회사 상세 API 의 iacontent(JSON 문자열)를 푼 것 → (내용, 새로 받았는가). 제출 목록이 바뀌므로 매번 새로 받는다.
+    part: "part1"(마지막 ADV 제출일) / "2a"(브로셔 목록) — 그 쪽 칸만 맞으면 쓴다."""
+    d, fresh = sec_get_list_parts(IAPD_FIRM_URL.format(crd=crd), IA_PARTS)[part]
     return (_ia(d) if d else None), fresh
 
 
 def latest_brochure(crd: str) -> tuple[dict | None, list[str], bool]:
     """IAPD 회사 상세 API 에서 가장 늦게 낸 브로셔 → ({"filed_date", "url"}, notes, IAPD 를 새로 받았는가). 없으면 None."""
-    ia, fresh = _iacontent(crd)
+    ia, fresh = _iacontent(crd, "2a")
     try:
         details = [(_mdy(b["dateSubmitted"]), b["brochureVersionID"]) for b in ia["brochures"]["brochuredetails"]]
     except (TypeError, KeyError, IndexError, ValueError, AttributeError):
@@ -585,7 +603,7 @@ def collect_adv1(crd: str, last_check_date: str | None) -> tuple[dict | None, di
     직전본 = last_check_date 당일 또는 그 전의 마지막 제출분. 직전 점검일이 없으면 최신본 바로 전 제출분(같은 날 먼저 낸 것 포함).
     최신본을 못 읽어도 직전본은 따로 찾는다."""
     notes, unavailable = [], []
-    ia, fresh = _iacontent(crd)
+    ia, fresh = _iacontent(crd, "part1")
     if ia and not fresh:   # Part 1 은 IAPD 제출일 달부터 월별 자료를 앞으로 훑으므로 더 늦은 제출분도 잡힌다
         notes.append(f"ADV Part 1: {IAPD_STALE} (월별 자료를 앞으로 훑어 더 늦은 제출분을 찾음)")
     try:

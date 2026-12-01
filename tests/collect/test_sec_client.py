@@ -271,6 +271,43 @@ def test_list_check_error_counts_as_wrong_shape_and_keeps_cache(env):
     assert json.loads(sec_client._cache_path(url).read_bytes()) == {"filings": {"recent": {}}}
 
 
+def test_list_parts_use_the_valid_part_and_replace_cache_only_when_all_valid(env):
+    # 12/01 재검수: 한 응답을 여러 쪽이 나눠 쓰는데 한쪽 칸만 틀려도 양쪽 다 못 받았다
+    _, use = env
+    a, b = (lambda d: d.get("a") == 1), (lambda d: d.get("b") == 1)
+    url = "https://api.adviserinfo.sec.gov/search/firm/9"
+    use([FakeResp(200, b'{"a": 1, "b": 0}'),       # 저장본 없음 + a 만 맞음
+         FakeResp(200, b'{"a": 1, "b": 1}'),       # 둘 다 맞음 → 저장
+         FakeResp(200, b'{"a": 0, "b": 1}'),       # b 만 맞음 → b 는 새 값, a 는 저장본(최신 아님)
+         FakeResp(404)])
+    parts = {"a": a, "b": b}
+    assert sec_client.sec_get_list_parts(url, parts) == {"a": ({"a": 1, "b": 0}, True), "b": (None, False)}
+    assert not sec_client._cache_path(url).exists()                    # 일부만 맞는 응답은 저장하지 않는다
+    assert sec_client.sec_get_list_parts(url, parts) == {"a": ({"a": 1, "b": 1}, True), "b": ({"a": 1, "b": 1}, True)}
+    assert sec_client.sec_get_list_parts(url, parts) == {"a": ({"a": 1, "b": 1}, False), "b": ({"a": 0, "b": 1}, True)}
+    assert sec_client.sec_get_list_parts(url, parts) == {"a": ({"a": 1, "b": 1}, False), "b": ({"a": 1, "b": 1}, False)}
+    assert json.loads(sec_client._cache_path(url).read_bytes()) == {"a": 1, "b": 1}   # 정상 저장본 그대로
+
+
+def test_iapd_part1_and_2a_are_checked_separately(env):
+    # 12/01 재검수: 저장본이 없을 때 브로셔 목록만 비어도 Part 1 조회까지 멈췄고, 제출일만 빠져도 2A 를 못 받았다
+    from src.collect import form_adv
+    _, use = env
+    basic = {"advFilingDate": "07/13/2026"}
+    one = {"brochureVersionID": 1051519, "brochureName": "B", "dateSubmitted": "7/13/2026"}
+    wrap = lambda ia: json.dumps({"hits": {"hits": [{"_source": {"iacontent": json.dumps(ia)}}]}}).encode()
+    part1_only = wrap({"basicInformation": basic, "brochures": {"brochuredetails": []}})
+    brochures_only = wrap({"brochures": {"brochuredetails": [one]}})
+    use([FakeResp(200, part1_only), FakeResp(200, part1_only), FakeResp(200, brochures_only), FakeResp(200, brochures_only)])
+    ia, fresh = form_adv._iacontent("105633", "part1")
+    assert ia["basicInformation"] == basic and fresh is True
+    assert form_adv._iacontent("105633", "2a") == (None, False)
+    ia, fresh = form_adv._iacontent("105633", "2a")
+    assert ia["brochures"]["brochuredetails"] == [one] and fresh is True
+    assert form_adv._iacontent("105633", "part1") == (None, False)
+    assert not sec_client._cache_path(form_adv.IAPD_FIRM_URL.format(crd="105633")).exists()
+
+
 def test_non_json_first_response_is_not_cached(env):
     _, use = env
     s = use([FakeResp(200, b"<html>x</html>"), FakeResp(200, b'{"v": 2}')])

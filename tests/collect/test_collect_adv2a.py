@@ -30,7 +30,7 @@ def _fake(monkeypatch, zips, web=None):
         return zipfile.ZipFile(io.BytesIO(zips[url])) if url in zips else None
     monkeypatch.setattr(form_adv, "sec_zip", sec_zip)
     monkeypatch.setattr(form_adv, "sec_get", lambda url, kind="json": (web or {}).get(url))
-    monkeypatch.setattr(form_adv, "sec_get_list", lambda url, check: ((lambda v: (v, True) if v is not None and check(v) else (None, False))((web or {}).get(url))))
+    monkeypatch.setattr(form_adv, "sec_get_list_parts", lambda url, checks: {k: ((v, True) if v is not None and c(v) else (None, False)) for k, c in checks.items() for v in [(web or {}).get(url)]})
     monkeypatch.setattr(form_adv, "_pdf_pages", lambda pdf: PAGES)
     return asked
 
@@ -170,6 +170,6 @@ def test_stale_iapd_brochure_list_is_unavailable(monkeypatch):
     new_url = form_adv.BROCHURE_URL.format(vid=5)
     web = {IAPD: _iapd({"brochureVersionID": 5, "brochureName": "B", "dateSubmitted": "3/31/2026"}), new_url: b"%PDF"}
     _fake(monkeypatch, {}, web)
-    monkeypatch.setattr(form_adv, "sec_get_list", lambda url, check: (web.get(url), False))
+    monkeypatch.setattr(form_adv, "sec_get_list_parts", lambda url, checks: {k: (web.get(url), False) for k in checks})
     new, old, _, unavailable = form_adv.collect_adv2a(CRD, "2026-06-30")
     assert new is not None and any(form_adv.IAPD_STALE in u and "ADV 2A 최신본" in u for u in unavailable)

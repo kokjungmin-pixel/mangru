@@ -69,10 +69,10 @@ def _fake(monkeypatch, zips, iapd_date=None):
     def sec_get(url, kind="json"):
         return web.get(url)
 
-    def sec_get_list(url, check):
+    def sec_get_list_parts(url, checks):
         refreshed.append(url)
         v = web.get(url)
-        return (v, True) if v is not None and check(v) else (None, False)
+        return {k: ((v, True) if v is not None and c(v) else (None, False)) for k, c in checks.items()}
     web = {}
     if iapd_date:
         ia = {"basicInformation": {"advFilingDate": iapd_date},          # 실제 IAPD 응답 모양 (verified.md 11/15)
@@ -80,7 +80,7 @@ def _fake(monkeypatch, zips, iapd_date=None):
         web[form_adv.IAPD_FIRM_URL.format(crd=CRD)] = {"hits": {"hits": [{"_source": {"iacontent": json.dumps(ia)}}]}}
     monkeypatch.setattr(form_adv, "sec_zip", sec_zip)
     monkeypatch.setattr(form_adv, "sec_get", sec_get)
-    monkeypatch.setattr(form_adv, "sec_get_list", sec_get_list)
+    monkeypatch.setattr(form_adv, "sec_get_list_parts", sec_get_list_parts)
     return asked, refreshed
 
 
@@ -330,8 +330,9 @@ def test_stale_iapd_is_recorded(monkeypatch):
     zips = {_url(2026, 7, 31): _july(),
             _url(2026, 6, 30): _simple(2026, 6, 30, ("15", "06/10/2026 01:00:00 PM"))}
     _fake(monkeypatch, zips, iapd_date="07/13/2026")
-    real = form_adv.sec_get_list
-    monkeypatch.setattr(form_adv, "sec_get_list", lambda url, check: (real(url, check)[0], False))   # 저장본으로 대체됨
+    real = form_adv.sec_get_list_parts
+    monkeypatch.setattr(form_adv, "sec_get_list_parts",
+                        lambda url, checks: {k: (v, False) for k, (v, _) in real(url, checks).items()})   # 저장본으로 대체됨
     new, old, notes, unavailable = form_adv.collect_adv1(CRD, "2026-06-30")
     assert new["filed_date"] == "2026-07-13" and any(form_adv.IAPD_STALE in n for n in notes)
 

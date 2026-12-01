@@ -129,19 +129,26 @@ def _passes(check, value) -> bool:
         return False
 
 
-def _fresh(url: str, kind: str, check=None):
-    """새로 받아 해석·모양 검사를 통과한 값만 저장하고 돌려준다. 아니면 None (점검 화면 HTML·오류 JSON 이 저장본을 덮어쓰지 않게)."""
+def _fetch_decoded(url: str, kind: str):
+    """새로 받아 해석만 한다(저장하지 않음) → (값, 원본 bytes). 못 받거나 해석이 안 되면 값은 None."""
     user_agent = _user_agent()
     if user_agent is None:
         log.warning("SEC_CONTACT_EMAIL 이 .env 에 없어 SEC 요청을 보내지 않음: %s", url)
-        return None
+        return None, None
     resp = _fetch(url, user_agent)
-    value = _decode(resp.content, kind, url) if resp is not None else None
+    if resp is None:
+        return None, None
+    return _decode(resp.content, kind, url), resp.content
+
+
+def _fresh(url: str, kind: str, check=None):
+    """새로 받아 해석·모양 검사를 통과한 값만 저장하고 돌려준다. 아니면 None (점검 화면 HTML·오류 JSON 이 저장본을 덮어쓰지 않게)."""
+    value, raw = _fetch_decoded(url, kind)
     if value is None or (check is not None and not _passes(check, value)):
         if value is not None:
             log.warning("SEC 응답 모양이 예상과 다름(저장하지 않음): %s", url)
         return None
-    _save(_cache_path(url), resp.content, url)
+    _save(_cache_path(url), raw, url)
     return value
 
 
@@ -171,6 +178,32 @@ def sec_get_list(url: str, check) -> tuple[dict | None, bool]:
             log.warning("새로 받지 못해 저장본 사용: %s", url)
             return cached, False
     return None, False
+
+
+def sec_get_list_parts(url: str, checks: dict) -> dict[str, tuple[dict | None, bool]]:
+    """바뀌는 목록 하나를 여러 쪽이 나눠 쓸 때(IAPD 회사 정보: ADV Part 1 은 마지막 제출일, 2A 는 브로셔 목록)
+    → {쪽: (값, 새로 받았는가)}. 새 응답에서 그 쪽 칸이 맞으면 새 값, 아니면 저장본에서 그 쪽 칸이 맞으면 저장본(최신 아님),
+    둘 다 아니면 (None, False). 저장본은 모든 쪽 칸이 맞을 때만 교체한다 — 일부만 맞는 응답이 정상 저장본을 덮어쓰지 않고,
+    한쪽 칸이 틀렸다고 다른 쪽까지 못 받지 않게 (12/01 재검수)."""
+    value, raw = _fetch_decoded(url, "json")
+    ok = {name: value is not None and _passes(check, value) for name, check in checks.items()}
+    if value is not None and all(ok.values()):
+        _save(_cache_path(url), raw, url)
+    elif value is not None:
+        log.warning("SEC 응답 일부만 모양이 맞음(저장하지 않음): %s", url)
+    path, cached = _cache_path(url), None
+    if not all(ok.values()) and path.exists():
+        cached = _decode(path.read_bytes(), "json", url)
+    out = {}
+    for name, check in checks.items():
+        if ok[name]:
+            out[name] = (value, True)
+        elif cached is not None and _passes(check, cached):
+            log.warning("새로 받지 못해 저장본 사용(%s): %s", name, url)
+            out[name] = (cached, False)
+        else:
+            out[name] = (None, False)
+    return out
 
 
 def sec_get_range(url: str, start: int, end: int) -> bytes | None:
