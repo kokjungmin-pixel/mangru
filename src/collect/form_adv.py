@@ -121,6 +121,12 @@ _GUIDE_GENERIC = re.compile(r"(?:material\s+)?changes?(?:\s+that)?(?:\s+(?:have|
 _DELIVERY = re.compile(r"\b(?:provide|deliver|send|furnish|request(?:ed)?|obtain(?:ed)?)\b[^.]*\b(?:brochure|copy)\b|"
                        r"\b(?:brochure|copy)\b[^.]*\b(?:provided|delivered|sent|furnished|requested|obtained)\b|"
                        r"\bby\s+contacting\b|\bplease\s+contact\b|\bcontact\s+us\b", re.IGNORECASE)
+# 전달 안내의 상투 표현. 이것을 빼고도 변경 낱말이 남으면 안내 속에 실제 변경을 적은 것이다
+# ("a new brochure reflecting the discontinuation of …", 12/01 재검수)
+_DELIVERY_GENERIC = re.compile(r"\b(?:a\s+)?(?:new|updated|revised)\s+(?:brochure|copy)\b|"
+                               r"\bbased\s+on\s+changes?\s+or\s+new\s+information\b|\bnew\s+information\b|"
+                               r"\bas\s+required\b|\bat\s+no\s+charge\b|\bfree\s+of\s+charge\b|\bupon\s+request\b|"
+                               r"\bat\s+any\s+time\b", re.IGNORECASE)
 # 틀 문장 ③ 지난 제출일 안내의 '이전 브로셔를 대신한다'는 내용 변경이 아니다 (Brown "… updates and replaces the annual amendment filed on …")
 _REPLACES_PRIOR = re.compile(r"\b(?:updates\s+and\s+)?(?:replac(?:es|ed)|supersed(?:es|ed)|amend(?:s|ed))\s+(?:the|our|its|this)\s+"
                              r"(?:annual\s+(?:amendment|update)|brochure|prior|previous|last|most\s+recent)", re.IGNORECASE)
@@ -153,7 +159,7 @@ def _boilerplate(s: str) -> bool:
     if _GUIDE.search(t):
         return not _CHANGE_WORD.search(_GUIDE_GENERIC.sub(" ", t))
     if _DELIVERY.search(t):
-        return True
+        return not _changes_in(_DELIVERY_GENERIC.sub(" ", t))
     if _FILED.search(t):
         return not _CHANGE_WORD.search(_ROUTINE.sub(" ", _REPLACES_PRIOR.sub(" ", t)))
     return False

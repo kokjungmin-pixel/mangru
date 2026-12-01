@@ -167,6 +167,17 @@ def test_item2_change_clause_inside_the_same_sentence():
                                     "a new brochure upon request.") is True
 
 
+def test_item2_change_written_inside_a_delivery_sentence():
+    # 12/01 재검수: 브로셔 전달 안내에 변경 사실을 함께 적으면 문장 전체를 안내로 분류해 전략 폐지를 놓쳤다
+    delivery = "We will provide you with a new brochure reflecting the discontinuation of our Small Cap Growth strategy."
+    assert item2_declares_no_change(delivery) is False
+    assert item2_declares_no_change("There have been no material changes since our last annual update. " + delivery) is None
+    # 상투적인 전달·요청 안내(Brown 원문)는 그대로 틀 문장
+    assert item2_declares_no_change("We made routine updates and clarifying changes. We will provide you with a new "
+                                    "Brochure, as required, based on changes or new information, at no charge. Our Brochure "
+                                    "may be requested, at any time, by contacting Compliance at (410) 837-3234.") is True
+
+
 def test_toc_lines_are_dropped_from_bodies():
     # Akre: "Item 3" 제목 없이 Item 2 바로 뒤에 목차가 와서 Item 2 본문에 목차 줄이 붙음
     pages = [COVER, "Item 2. Material Changes\nThere have been no material changes.\n2",
