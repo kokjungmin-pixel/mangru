@@ -7,6 +7,7 @@ detect(data) -> Detection                 신호 + data_checks + unavailable + d
   m   = 이번 분기 변화폭, own = 직전 최대 12개 변화폭의 최댓값(4개 미만이면 판정 불가)
   경보: pct >= 0.95 / 관찰: 0.90 <= pct < 0.95 이고 m > own
   thresholds.json 이 placeholder 면 pct 대신 m >= p95 / p90 <= m < p95 로 판정하고 percentile=None.
+Peer 대비: 최신 분기 수준(소형주 비중, 상위 10종목 비중)이 전체 분포의 위·아래 5% → 관찰(peer_anomaly).
 ADV: 임원·소유주 변경 → 경보, Item 8 실질 변경·Item 2 불일치·운용자산·직원·사모펀드 → 관찰.
 토론 개시: 경보 1개 이상 또는 관찰 2개 이상. item2_mismatch 가 strategy_text_changed 와 함께 나오면 관찰 1개로 센다.
 """
@@ -17,8 +18,8 @@ from dataclasses import dataclass, field
 
 from src import config
 from src.analysis.metrics import METRIC_KEYS, compute_series
-from src.report.format import (fmt_change_pp, fmt_count, fmt_pp, fmt_ratio, fmt_signed_ratio,
-                               fmt_top_pct, fmt_usd)
+from src.report.format import (fmt_change_pp, fmt_count, fmt_multiple, fmt_pp, fmt_ratio,
+                               fmt_signed_ratio, fmt_top_pct, fmt_usd)
 from src.state import Evidence, ManagerData, Signal
 
 METRIC_LABEL = {"sector_shift": "업종 비중 변화", "size_shift": "규모 비중 변화",
@@ -143,6 +144,40 @@ def _signals_13f(data: ManagerData, th: dict, out: Detection) -> list[dict]:
             "active_change": res["active_change"], "percentile": pct,
             "exceeds_own_3y_max": (m > own) if own is not None else None, "peer_median": None,
             "summary": _summary_13f(res, pct, placeholder), "evidence": evidence,
+        })
+    sigs += _signals_peer(last.get("levels") or {}, th, out, evidence)
+    return sigs
+
+
+LEVEL_NAME = {"small_cap_weight": "소형주 비중", "top10_concentration": "상위 10종목 비중"}
+
+
+def _signals_peer(levels: dict, th: dict, out: Detection, evidence: list) -> list[dict]:
+    """최신 분기 수준이 전체 13F 운용사 분포의 위 5% 또는 아래 5% → 관찰."""
+    sigs = []
+    tail = config.PEER_LEVEL_TAIL
+    for metric in config.PEER_LEVEL_METRICS:
+        name = LEVEL_NAME.get(metric, metric)
+        value = levels.get(metric)
+        if value is None:
+            continue                                           # 이유(규모 확인 불가 등)는 이미 unavailable 에 있음
+        rule = (th.get("levels") or {}).get(metric)
+        if not rule or rule.get("mode") != "distribution" or not rule.get("quantiles"):
+            out.unavailable.append(f"{name} 수준: 전체 13F 운용사 기준값 없음")
+            continue
+        pct = percentile_of(value, rule["quantiles"])
+        if tail < pct < 1 - tail:
+            continue
+        median = rule.get("p50")
+        side = fmt_top_pct(pct) if pct >= 1 - tail else f"하위 {fmt_ratio(pct)}"
+        multiple = fmt_multiple(value, median) if median else None
+        summary = f"{name} {fmt_ratio(value)}, 전체 13F 운용사 중앙값 {fmt_ratio(median)}"
+        summary += f"의 {multiple} ({side})" if multiple else f" ({side})"
+        sigs.append({
+            "kind": "peer_anomaly", "level": "watch", "source_form": "13F", "metric": f"peer_level:{metric}",
+            "unit": "ratio", "before": None, "after": value, "change": None, "active_change": None,
+            "percentile": pct, "exceeds_own_3y_max": None, "peer_median": median,
+            "summary": summary, "evidence": evidence,
         })
     return sigs
 
