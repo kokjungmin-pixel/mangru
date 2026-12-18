@@ -3,8 +3,10 @@
 전체 13F 운용사의 분기 변화폭 분포를 만들어 "상위 5%·10%" 판정에 쓴다.
 배포 서버는 결과 파일만 읽는다. 이 스크립트는 로컬에서 한 번 돌린다(13F 데이터셋이 있어야 함).
 
-실행:  python scripts/analysis_compute_thresholds.py            # 집중도·회전율 분포 + 보정 확인
-       python scripts/analysis_compute_thresholds.py --dry-run  # thresholds.json 을 쓰지 않고 숫자만 본다
+실행:  python scripts/analysis_compute_thresholds.py                 # 집중도·회전율 분포 + 보정 확인
+       python scripts/analysis_compute_thresholds.py --dry-run       # thresholds.json 을 쓰지 않고 숫자만 본다
+       python scripts/analysis_compute_thresholds.py --sector-size --estimate   # 업종·규모: 예상 시간만
+       python scripts/analysis_compute_thresholds.py --sector-size   # 업종·규모 분포를 thresholds.json 에 추가
 
 지금 하는 것 (B5 계산 1~4)
 1. 이웃한 두 분기씩 운용사(CIK)마다 concentration_change, turnover 를 계산한다. 계산식은 docs/metrics.md 와 같고,
@@ -12,7 +14,10 @@
 2. 두 분기 중 하나라도 보유 종목이 MIN_POSITIONS 미만이거나 INDEX_LIKE_MIN_POSITIONS 이상인 운용사는 뺀다.
 3. 모든 (운용사, 분기 쌍) 관측값으로 0~100 백분위 101개(quantiles)를 만든다.
 4. 수준 분포 levels.top10_concentration: 가장 최근 분기.
-업종·규모(B5 계산 5)는 종목 식별이 필요해 아직 placeholder 로 둔다.
+
+--sector-size (B5 계산 5): 가장 최근 두 분기만, 분포에 들어가는 운용사 중 무작위 1,000곳(seed 42),
+그 운용사들의 CUSIP 을 금액 큰 순으로 전체 금액의 95%까지 enrich_cusips 에 넣고, compute_changes 로
+sector_shift·size_shift 변화폭과 small_cap_weight 수준을 구한다. 결과는 이미 있는 thresholds.json 에 더한다.
 
 보정 확인: 가장 최근 분기 쌍에서 13F 신호(집중도·회전율)만으로 debate_required 가 되는 운용사 비율.
 """
@@ -199,6 +204,154 @@ def main(dry_run: bool) -> None:
     print(f"\n저장: {config.THRESHOLDS_PATH}")
 
 
+# ======================================================================
+# 업종·규모 (B5 계산 5)
+# ======================================================================
+SAMPLE_N = 1000
+SAMPLE_SEED = 42
+VALUE_COVER = 0.98                  # 운용사마다 금액의 98%를 덮는 종목까지 식별 (12/4 변경, 아래 설명)
+SEC_PER_SEC = 5                     # SEC 요청 초당 5회 (Data 문서)
+
+
+def sample_managers(prev: pd.DataFrame, curr: pd.DataFrame, n: int = SAMPLE_N, seed: int = SAMPLE_SEED) -> list[str]:
+    import random
+    m = pair_metrics(prev, curr)
+    pool = sorted(m.loc[keep_for_distribution(m), "CIK"].astype(str))
+    random.seed(seed)
+    return sorted(random.sample(pool, min(n, len(pool))))
+
+
+def cusips_to_enrich(prev: pd.DataFrame, curr: pd.DataFrame, ciks: list[str], cover: float = VALUE_COVER) -> list[str]:
+    """운용사마다(두 분기 각각) 금액 큰 순으로 cover 까지의 종목을 모은 합집합.
+    처음(12/4)에는 표본 전체 금액의 95%를 덮는 방식이었는데, 그러면 작은 종목이 많은 운용사가
+    매핑률 95%를 못 넘어 1,000곳 중 업종 154곳·규모 79곳만 계산됐다. 그래서 운용사 단위로 바꿨다."""
+    out: set[str] = set()
+    for q in (_clean(prev), _clean(curr)):
+        q = q[q["CIK"].astype(str).isin(set(ciks))].sort_values(["CIK", "VALUE_USD"], ascending=[True, False])
+        total = q.groupby("CIK")["VALUE_USD"].transform("sum")
+        before = q.groupby("CIK")["VALUE_USD"].cumsum() - q["VALUE_USD"]      # 이 종목 앞까지의 누적
+        out |= set(q.loc[before / total < cover, "CUSIP"])
+    return sorted(out)
+
+
+def to_quarter(df: pd.DataFrame, period: str, info: dict) -> dict:
+    """한 운용사의 load_quarter 행 → compute_changes 가 받는 QuarterHoldings 모양."""
+    holdings = []
+    for r in df.itertuples():
+        i = info.get(r.CUSIP) or {}
+        holdings.append({"cusip": r.CUSIP, "issuer": r.CUSIP, "value_usd": float(r.VALUE_USD),
+                         "shares": float(r.SSHPRNAMT), "ticker": i.get("ticker"),
+                         "issuer_cik": i.get("issuer_cik"), "sic": i.get("sic"),
+                         "shares_outstanding": i.get("shares_outstanding"),
+                         "shares_outstanding_partial": bool(i.get("shares_outstanding_partial")),
+                         "is_etf": bool(i.get("is_etf"))})
+    return {"period": period, "holdings": holdings}
+
+
+def sector_size_rows(prev, curr, p_per, c_per, ciks, info_prev, info_curr) -> pd.DataFrame:
+    from src.analysis.metrics import compute_changes
+    prev, curr = _clean(prev), _clean(curr)
+    gp, gc = dict(tuple(prev.groupby("CIK"))), dict(tuple(curr.groupby("CIK")))
+    rows = []
+    for cik in ciks:
+        if cik not in gp or cik not in gc:
+            continue
+        r = compute_changes(to_quarter(gp[cik], p_per, info_prev), to_quarter(gc[cik], c_per, info_curr))
+        rows.append({"CIK": cik,
+                     "sector_shift": (r["sector_shift"] or {}).get("magnitude"),
+                     "size_shift": (r["size_shift"] or {}).get("magnitude"),
+                     "concentration_change": (r.get("concentration_change") or {}).get("magnitude"),
+                     "turnover": (r.get("turnover") or {}).get("magnitude"),
+                     "small_cap_weight": r["levels"]["small_cap_weight"],
+                     "mapping_rate": r["coverage"]["mapping_rate_now"],
+                     "size_coverage": r["coverage"]["size_coverage_now"]})
+    return pd.DataFrame(rows)
+
+
+def main_sector_size(estimate_only: bool) -> None:
+    L = _loader()
+    periods = _available_periods(L)
+    p_per, c_per = periods[-2], periods[-1]
+    prev, curr = L.load_quarter(p_per), L.load_quarter(c_per)
+    ciks = sample_managers(prev, curr)
+    cusips = cusips_to_enrich(prev, curr, ciks)
+    est_min = len(cusips) * 2 / SEC_PER_SEC / 60
+    print(f"{p_per} → {c_per}: 표본 운용사 {len(ciks):,}곳, 운용사마다 금액 {VALUE_COVER:.0%}를 덮는 고유 CUSIP {len(cusips):,}개")
+    print(f"예상 시간: CUSIP {len(cusips):,} × 발행사당 SEC 요청 2번 ÷ 초당 {SEC_PER_SEC}회 ≈ {est_min:.0f}분 (이미 받은 것은 건너뜀)")
+    if estimate_only:
+        print("--estimate: 여기서 멈춤. 위 숫자를 PM에게 알려 decisions.md 에 적는다.")
+        return
+
+    from src.analysis.securities import enrich_cusips
+    as_prev, as_curr = str(L.period_end(p_per).date()), str(L.period_end(c_per).date())
+    print(f"\n종목 식별 {as_prev} ...", flush=True)
+    info_prev = enrich_cusips(cusips, as_prev)
+    print(f"종목 식별 {as_curr} ...", flush=True)
+    info_curr = enrich_cusips(cusips, as_curr)
+
+    df = sector_size_rows(prev, curr, p_per, c_per, ciks, info_prev, info_curr)
+    df.to_csv(config.RAW_DIR / "13f" / "threshold_sector_size.csv", index=False)
+    th = json.loads(config.THRESHOLDS_PATH.read_text(encoding="utf-8"))
+    window = f"{p_per}→{c_per} 한 분기 쌍, 무작위 {len(ciks):,}곳(seed {SAMPLE_SEED}), 운용사마다 금액 {VALUE_COVER:.0%} 종목만 식별"
+    print(f"\n표본 {len(df):,}곳 중 매핑률 {config.MIN_MAPPING_RATE:.0%} 이상 {int((df['mapping_rate'] >= config.MIN_MAPPING_RATE).sum()):,}곳"
+          f" (중앙값 {df['mapping_rate'].median():.1%}), 시가총액 확인 {config.MIN_SIZE_COVERAGE:.0%} 이상"
+          f" {int((df['size_coverage'] >= config.MIN_SIZE_COVERAGE).sum()):,}곳 (중앙값 {df['size_coverage'].median():.1%})")
+    for m in ("sector_shift", "size_shift"):
+        v = df[m].dropna()
+        if len(v) < 100:
+            print(f"  {m}: 계산된 운용사 {len(v)}곳뿐이라 기준값을 만들지 않음 (매핑률·시가총액 확인 비율 미달)")
+            continue
+        q = quantiles(v)
+        th["metrics"][m] = {"mode": "distribution", "p90": q[90], "p95": q[95], "quantiles": q, "n": int(len(v)),
+                            "window": window}
+        print(f"  {m:12} n={len(v):,}  p50={q[50]:.4f} p90={q[90]:.4f} p95={q[95]:.4f}")
+    v = df["small_cap_weight"].dropna()
+    if len(v) >= 100:
+        q = quantiles(v)
+        th["levels"]["small_cap_weight"] = {"mode": "distribution", "p05": q[5], "p50": q[50], "p95": q[95],
+                                            "quantiles": q, "n": int(len(v)), "window": window}
+        print(f"  small_cap_weight 수준 n={len(v):,}  p05={q[5]:.3f} p50={q[50]:.3f} p95={q[95]:.3f}")
+    def _alert(metrics) -> pd.Series:
+        """같은 표본에서 그 지표들 중 하나라도 p95 이상이면 True."""
+        flag = pd.Series(False, index=df.index)
+        for m in metrics:
+            t = th["metrics"].get(m)
+            if t and t.get("mode") == "distribution":
+                flag |= df[m] >= t["p95"]
+        return flag
+
+    old_alert = _alert(("concentration_change", "turnover"))
+    new_alert = _alert(("sector_shift", "size_shift"))
+    both = old_alert | new_alert
+    base = th.get("calibration", {}).get("debate_rate")
+    print(f"\n표본 {len(df):,}곳을 실제 지표 계산 경로(compute_changes)로 다시 센 것 — 경보만:")
+    print(f"  집중도·회전율만      {int(old_alert.sum()):,}곳 = {old_alert.mean():.1%}", end="")
+    print(f"   (간이 계산 전체 분포에서는 {base:.1%})" if base is not None else "")
+    print(f"  업종·규모만          {int(new_alert.sum()):,}곳 = {new_alert.mean():.1%}")
+    print(f"  네 지표 합쳐서       {int(both.sum()):,}곳 = {both.mean():.1%}  ← 분기당 토론 대상(경보 기준)")
+
+    # 경보 기준선을 올리면 비율이 어떻게 되는가 (config.ALERT_PERCENTILE 조정 근거)
+    sweep = {}
+    for p in (95, 96, 97, 98, 99):
+        flag = pd.Series(False, index=df.index)
+        for m in ("concentration_change", "turnover", "sector_shift", "size_shift"):
+            t = th["metrics"].get(m)
+            if t and t.get("quantiles"):
+                flag |= df[m] >= t["quantiles"][p]
+        sweep[p] = float(flag.mean())
+    print("  경보 기준선을 올리면: " + " · ".join(f"p{p} {r:.1%}" for p, r in sweep.items()))
+
+    th["calibration_sector_size"] = {"n": int(len(df)), "alert_rate": float(new_alert.mean()) if len(df) else None,
+                                     "alert_rate_old": float(old_alert.mean()) if len(df) else None,
+                                     "alert_rate_all": float(both.mean()) if len(df) else None,
+                                     "alert_rate_by_percentile": sweep,
+                                     "mapping_ok": int((df["mapping_rate"] >= config.MIN_MAPPING_RATE).sum()),
+                                     "size_ok": int((df["size_coverage"] >= config.MIN_SIZE_COVERAGE).sum())}
+    th["note"] = "집중도·회전율: 전체 13F 분포(B5). 업종·규모·소형주 수준: 최근 분기 쌍 표본(window 참고)."
+    config.THRESHOLDS_PATH.write_text(json.dumps(th, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"저장: {config.THRESHOLDS_PATH}")
+
+
 def _available_periods(L) -> list[str]:
     """받은 압축 파일로 덮이는 보고 분기 목록(2023Q2 부터, 마지막 파일 기준으로 제출이 끝난 분기까지)."""
     zips = L.local_zips()
@@ -218,4 +371,8 @@ def _available_periods(L) -> list[str]:
 
 
 if __name__ == "__main__":
-    main(dry_run="--dry-run" in sys.argv[1:])
+    args = sys.argv[1:]
+    if "--sector-size" in args:
+        main_sector_size(estimate_only="--estimate" in args)
+    else:
+        main(dry_run="--dry-run" in args)

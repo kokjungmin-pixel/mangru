@@ -1,5 +1,5 @@
 {
- "fingerprint": "6939bb4e06464c03afc75e6ced2cb7049276cca7226ea7cdf87064d8346b983a",
+ "fingerprint": "df70964fe0ac7d5e67ec78ef341d4162c6cbde696c3801c25bf1e253a09b11b4",
  "result": {
   "manager_id": "demo2",
   "signals": [
@@ -19,7 +19,7 @@
     "exceeds_own_3y_max": null,
     "peer_median": null,
     "summary": "임원 1명 추가: GARRISON, LISA, ANNE(CHIEF COMPLIANCE OFFICER)",
-    "explanation": "법규 준수와 내부 통제를 총괄하는 책임자(CHIEF COMPLIANCE OFFICER)로 GARRISON, LISA, ANNE 임원 1명이 새로 추가되었습니다. 회사 내부의 규율과 법적 기준을 관리하는 핵심 직책에 변동이 생긴 만큼, 새 담당자의 이력과 업무 승계 현황을 확인할 필요가 있습니다.",
+    "explanation": "회사가 법과 규정을 잘 지키는지 감독하는 책임자(CHIEF COMPLIANCE OFFICER) 직책으로 임원 1명(GARRISON, LISA, ANNE)이 새로 추가되었습니다. 내부 통제를 총괄하는 핵심 임원의 변동이므로 관련 업무가 원활히 이어지는지 확인해 볼 필요가 있습니다.",
     "evidence": [
      {
       "source": "Form ADV Part 1A Schedule A",
@@ -53,7 +53,7 @@
     "exceeds_own_3y_max": null,
     "peer_median": null,
     "summary": "임원 1명 제외: BURKS, ROBERT, E(CHIEF COMPLIANCE OFFICER)",
-    "explanation": "법규 준수와 내부 통제를 총괄하던 책임자(CHIEF COMPLIANCE OFFICER)인 BURKS, ROBERT, E 임원 1명이 명단에서 제외되었습니다. 내부 감시 역할을 맡던 핵심 인력이 빠진 것이므로 명단에서 제외된 사유와 관련 업무의 공백 여부를 확인해야 합니다.",
+    "explanation": "회사가 법과 규정을 잘 지키는지 감독하는 책임자(CHIEF COMPLIANCE OFFICER) 직책의 임원 1명(BURKS, ROBERT, E)이 명단에서 제외되었습니다. 내부 통제를 담당하는 주요 임원이 명단에서 빠진 만큼 관리 업무에 공백이 없는지 점검할 필요가 있습니다.",
     "evidence": [
      {
       "source": "Form ADV Part 1A Schedule A",
@@ -73,7 +73,7 @@
    }
   ],
   "debate_required": true,
-  "stated_strategy": "기본적 분석으로 기업의 성장성과 수익성 등을 평가해 장기 포지션을 구축한다.",
+  "stated_strategy": "기본적 분석으로 기업의 성장성·수익성 등을 평가해 장기 포지션을 구축한다.",
   "stated_strategy_evidence": [
    {
     "source": "Form ADV Part 2A Item 8",
@@ -99,8 +99,7 @@
   ],
   "data_checks": [],
   "unavailable": [
-   "규모 지표: 시가총액 확인 비율 84.5%",
-   "업종 비중 변화: 전체 13F 운용사 기준값 없음"
+   "규모 지표: 시가총액 확인 비율 84.5%"
   ]
  }
 }

@@ -81,3 +81,37 @@ def test_debate_rate_counts_alerts_and_history():
            {"CIK": "c", "period": "P9", "concentration_change": 0.92, "turnover": 0.1}]   # 관찰 1개
     r = T.debate_rate(pd.DataFrame(hist + now), qs)
     assert (r["n"], r["with_alert"], r["with_watch"], r["debate"]) == (3, 1, 2, 2)
+
+
+# ---------- 업종·규모 (B5 계산 5) ----------
+def test_sample_is_reproducible_and_filtered():
+    rows = []
+    for c in range(30):
+        n = 5 if c < 5 else 12                                        # 앞 5곳은 10종목 미만 → 제외
+        rows += [(str(c), f"S{i}", 10, 10) for i in range(n)]
+    df = pd.DataFrame(rows, columns=["CIK", "CUSIP", "SSHPRNAMT", "VALUE_USD"])
+    a = T.sample_managers(df, df, n=10)
+    assert a == T.sample_managers(df, df, n=10) and len(a) == 10
+    assert not set(a) & {"0", "1", "2", "3", "4"}
+
+
+def test_cusips_cover_each_manager():
+    df = pd.DataFrame({"CIK": ["1"] * 4 + ["2"] * 2, "CUSIP": ["A", "B", "C", "D", "E", "F"],
+                       "VALUE_USD": [60, 30, 6, 4, 1000, 1], "SSHPRNAMT": [1] * 6})
+    # 운용사 1: 60+30+6 = 96% < 98% 라 D 까지, 운용사 2: E 만으로 99.9%
+    assert T.cusips_to_enrich(df, df, ["1", "2"], cover=0.98) == ["A", "B", "C", "D", "E"]
+    assert T.cusips_to_enrich(df, df, ["1", "2"], cover=0.95) == ["A", "B", "C", "E"]
+
+
+def test_sector_size_rows_use_compute_changes():
+    prev = frame("1", [("A", 100, 10), ("B", 50, 20)] + [(f"X{i}", 1, 1) for i in range(10)])
+    curr = frame("1", [("A", 100, 12), ("B", 25, 20), ("C", 10, 40)] + [(f"X{i}", 1, 1) for i in range(10)])
+    big = {"issuer_cik": "1", "sic": "7372", "shares_outstanding": 1e12}
+    info = {c: big for c in ["A", "B"] + [f"X{i}" for i in range(10)]}
+    info["C"] = {"issuer_cik": "2", "sic": "3674", "shares_outstanding": 1e6}
+    df = T.sector_size_rows(prev, curr, "P", "C", ["1"], info, info)
+    r = df.iloc[0]
+    assert r.size_shift > 0 and r.sector_shift > 0 and r.small_cap_weight > 0
+    assert r.mapping_rate == pytest.approx(1.0)
+    # 토론 대상 비율을 같은 표본에서 견주려면 집중도·회전율도 같이 있어야 한다
+    assert r.concentration_change >= 0 and r.turnover >= 0

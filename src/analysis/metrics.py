@@ -98,7 +98,8 @@ def compute_changes(prev: dict, curr: dict) -> dict:
 
     반환:
       {"sector_shift": {...} 또는 None, "size_shift": ..., "concentration_change": ..., "turnover": ...,
-       "data_checks": [str], "unavailable": [str], "coverage": {...}}
+       "data_checks": [str], "unavailable": [str], "coverage": {...},
+       "levels": {"top10_concentration": 최신 분기 상위 10종목 비중, "small_cap_weight": 최신 분기 소형주 비중 또는 None}}
       지표 하나 = {"metric", "before", "after", "change", "active_change", "magnitude"}.
       None 은 계산할 수 없다는 뜻이고, 이유는 unavailable 에 있다.
       turnover 의 before(직전 분기 회전율)는 여기서는 None. compute_series 가 채운다.
@@ -110,7 +111,8 @@ def compute_changes(prev: dict, curr: dict) -> dict:
 
     if P.attrs["V"] <= 0 or C.attrs["V"] <= 0:
         unavailable.append("지표 계산: 주식 보유가 없는 분기")
-        out.update(data_checks=checks, unavailable=unavailable, coverage=_coverage(P, C))
+        out.update(data_checks=checks, unavailable=unavailable, coverage=_coverage(P, C),
+                   levels={"top10_concentration": None, "small_cap_weight": None})
         return out
 
     table = _joined(P, P_adj, C)
@@ -129,6 +131,9 @@ def compute_changes(prev: dict, curr: dict) -> dict:
             out["size_shift"] = _group_shift(table, P, C, "size", SIZE_BUCKETS, SIZE_METRIC.get)
 
     out["concentration_change"] = _concentration(table, P, C)
+    size_ok = "size_shift" in out and out["size_shift"] is not None
+    out["levels"] = {"top10_concentration": _top(C["w"]),
+                     "small_cap_weight": float(C.loc[C["size"] == "소형", "w"].sum()) if size_ok else None}
     out["turnover"] = {"metric": "turnover", "before": None, "after": turnover(P, P_adj, C),
                        "change": None, "active_change": None, "magnitude": None}
     out["turnover"]["magnitude"] = out["turnover"]["after"]

@@ -290,3 +290,42 @@ def test_strategy_tiny_search_hit_falls_back_to_item8(monkeypatch):
     monkeypatch.setattr(ST, "call_llm", fake)
     ST.stated_strategy(data(adv2a_new=adv))
     assert "durable competitive advantages" in seen["user"]
+
+
+# ---------- Peer 대비 수준 (B4 Peer, CONTRACT A8 peer_level) ----------
+LEVELS = {"levels": {"top10_concentration": {"mode": "distribution", "p50": 0.5,
+                                             "quantiles": [i / 100 for i in range(101)]},
+                     "small_cap_weight": {"mode": "distribution", "p50": 0.14,
+                                          "quantiles": [i / 100 * 0.3 for i in range(101)]}},
+          "metrics": {}}
+
+
+def peer_data(monkeypatch, top10, small):
+    rows = [{"period": "P", "sector_shift": None, "size_shift": None, "concentration_change": None, "turnover": None,
+             "data_checks": [], "unavailable": [], "levels": {"top10_concentration": top10, "small_cap_weight": small}}]
+    monkeypatch.setattr(S, "compute_series", lambda q: rows)
+    return data(quarters=[q("2026Q1"), q("2026Q2")])
+
+
+def test_peer_high_small_cap(monkeypatch):
+    d = peer_data(monkeypatch, top10=0.5, small=0.29)
+    sig = [x for x in S.detect(d, LEVELS).signals if x["kind"] == "peer_anomaly"]
+    assert len(sig) == 1
+    s = sig[0]
+    assert s["metric"] == "peer_level:small_cap_weight" and s["level"] == "watch"
+    assert s["peer_median"] == 0.14 and s["after"] == 0.29
+    assert s["summary"] == "소형주 비중 29%, 전체 13F 운용사 중앙값 14%의 2.1배 (상위 3.3%)"
+    assert unknown_numbers(s["summary"], [s]) == []
+
+
+def test_peer_low_tail_and_middle(monkeypatch):
+    d = peer_data(monkeypatch, top10=0.03, small=0.1)
+    sig = [x for x in S.detect(d, LEVELS).signals if x["kind"] == "peer_anomaly"]
+    assert [x["metric"] for x in sig] == ["peer_level:top10_concentration"]
+    assert sig[0]["summary"].endswith("(하위 3%)")
+
+
+def test_peer_without_levels_is_unavailable(monkeypatch):
+    d = peer_data(monkeypatch, top10=0.99, small=None)
+    det = S.detect(d, {"metrics": {}, "levels": {}})
+    assert not det.signals and any("상위 10종목 비중 수준" in u for u in det.unavailable)

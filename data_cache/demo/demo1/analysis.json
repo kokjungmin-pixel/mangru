@@ -1,10 +1,10 @@
 {
- "fingerprint": "b2647b02930e5a0bc7b02356350441a2b4ff679456aa5b2a6bf5029254abc858",
+ "fingerprint": "e3d5de5418a11a29591c597c56448d17398eb8eaf3acca9314cf4da959c7871f",
  "result": {
   "manager_id": "demo1",
   "signals": [],
   "debate_required": false,
-  "stated_strategy": "평균 이상 수익 성장이 기대되는 기업과 차익거래, 옵션 거래에 투자합니다.",
+  "stated_strategy": "평균 이상 이익 성장이 기대되는 기업 주식 선별과 차익거래, 옵션 거래를 활용한다.",
   "stated_strategy_evidence": [
    {
     "source": "Form ADV Part 2A Item 8",
@@ -30,8 +30,7 @@
   ],
   "data_checks": [],
   "unavailable": [
-   "규모 지표: 시가총액 확인 비율 81.9%",
-   "업종 비중 변화: 전체 13F 운용사 기준값 없음"
+   "규모 지표: 시가총액 확인 비율 81.9%"
   ]
  }
 }
